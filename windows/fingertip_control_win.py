@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -93,6 +93,14 @@ def parse_combo(text):
 KEYS = {f"F{i}": 0x6F + i for i in range(1, 13)}
 KEYS.update({"PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
 MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2}  # X1 = back, X2 = forward
+# Xbox / XInput controller buttons -> wButtons bit mask. Home (the Guide button) is only exposed by the
+# undocumented XInputGetStateEx (ordinal 100), so that is what the poller below calls.
+PAD = {"Home (Xbox button)": 0x0400, "A": 0x1000, "B": 0x2000, "X": 0x4000, "Y": 0x8000,
+       "Left bumper": 0x0100, "Right bumper": 0x0200, "View (Back)": 0x0020, "Menu (Start)": 0x0010,
+       "Left stick click": 0x0040, "Right stick click": 0x0080,
+       "D-pad up": 0x0001, "D-pad down": 0x0002, "D-pad left": 0x0004, "D-pad right": 0x0008}
+PAD_ACTIONS = [a for a in ACTIONS if a != DISABLE]  # a controller press can't be swallowed, only added to
+PLAYNITE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Playnite", "Playnite.FullscreenApp.exe")
 DEFAULTS = {
     "keys": [
         {"key": "F5", "action": "Play / Pause"},
@@ -101,6 +109,8 @@ DEFAULTS = {
         {"key": "F8", "action": "Volume up"},
     ],
     "mouse": {name: NONE for name in MOUSE},
+    "controller": {name: NONE for name in PAD},
+    "playnite": True,
     "autostart": True,
 }
 
@@ -116,6 +126,9 @@ def load():
             if len(data.get("keys", [])) == 4:
                 cfg["keys"] = data["keys"]
             cfg["mouse"].update({k: v for k, v in data.get("mouse", {}).items() if k in MOUSE})
+            cfg["controller"].update({k: v for k, v in data.get("controller", {}).items() if k in PAD})
+            if isinstance(data.get("playnite"), bool):
+                cfg["playnite"] = data["playnite"]
             if isinstance(data.get("autostart"), bool):
                 cfg["autostart"] = data["autostart"]
     except (OSError, ValueError):
@@ -204,6 +217,84 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
                 ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 
 
+class XINPUT_STATE(ctypes.Structure):
+    _fields_ = [("packet", wintypes.DWORD), ("buttons", wintypes.WORD), ("lt", ctypes.c_ubyte), ("rt", ctypes.c_ubyte),
+                ("lx", ctypes.c_short), ("ly", ctypes.c_short), ("rx", ctypes.c_short), ("ry", ctypes.c_short)]
+
+
+def load_xinput():
+    """Return a function(slot, state) -> error code. Prefers the hidden call that reports the Home button."""
+    for name in ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"):
+        try:
+            dll = ctypes.WinDLL(name)
+        except OSError:
+            continue
+        try:
+            return dll[100]  # XInputGetStateEx
+        except (AttributeError, OSError):
+            return dll.XInputGetState  # works, but Home is not reported
+    return None
+
+
+def playnite_running():
+    r = subprocess.run(["tasklist", "/NH"], capture_output=True, text=True, creationflags=0x08000000)
+    return "Playnite.FullscreenApp.exe" in r.stdout or "Playnite.DesktopApp.exe" in r.stdout
+
+
+def launch_playnite():
+    if os.path.exists(PLAYNITE):
+        subprocess.Popen([PLAYNITE], creationflags=0x08000000)
+
+
+class PadThread(threading.Thread):
+    """Polls up to four Xbox controllers: queues mapped actions on button presses, opens Playnite on connect."""
+
+    def __init__(self, hk):
+        super().__init__(daemon=True)
+        self.hk = hk
+        self.last = {}
+
+    def run(self):
+        get = load_xinput()
+        if not get:
+            return
+        state = XINPUT_STATE()
+        slots = {}  # slot -> next time to look again (empty slots are slow to query)
+        seen = set()  # slots with a controller; ones already plugged in at startup don't trigger Playnite
+        first = True
+        while True:
+            pad_map = self.hk.pad_map
+            if not pad_map and not self.hk.cfg.get("playnite"):
+                self.last.clear()
+                time.sleep(0.3)
+                continue
+            now = time.monotonic()
+            for slot in range(4):
+                if slots.get(slot, 0) > now:
+                    continue
+                if get(slot, ctypes.byref(state)) != 0:  # not connected
+                    slots[slot] = now + 1.0
+                    self.last.pop(slot, None)
+                    seen.discard(slot)
+                    continue
+                if slot not in seen:
+                    seen.add(slot)
+                    if not first and self.hk.cfg.get("playnite"):
+                        try:
+                            if not playnite_running():
+                                launch_playnite()
+                        except OSError:
+                            pass
+                down = state.buttons & ~self.last.get(slot, state.buttons)  # first poll never fires
+                self.last[slot] = state.buttons
+                for mask, action in pad_map.items():
+                    if down & mask:
+                        self.hk.pending.append(action)
+                        user32.PostThreadMessageW(self.hk.tid, WM_RUN, 0, 0)
+            first = False
+            time.sleep(0.01)
+
+
 class InputThread(threading.Thread):
     """Owns the global hotkeys and the mouse hook (both need a message loop on one thread)."""
 
@@ -215,6 +306,7 @@ class InputThread(threading.Thread):
         self.tid = None
         self.pending = []
         self.mouse_map = {}  # "middle" / 1 / 2 -> action
+        self.pad_map = {}  # button mask -> action
         self.key_map = {}  # vk -> action, for keys Windows won't let RegisterHotKey have (F12)
         self.held = set()
         self._proc = HOOKPROC(self._mouse_proc)  # keep a reference so it isn't garbage collected
@@ -263,6 +355,7 @@ class InputThread(threading.Thread):
         hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
         khook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kproc, kernel32.GetModuleHandleW(None), 0)
         self.ready.set()
+        PadThread(self).start()
         active = {}
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_APP:
@@ -280,6 +373,7 @@ class InputThread(threading.Thread):
                         failed.append(row["key"])
                 self.mouse_map = {MOUSE[n]: a for n, a in self.cfg["mouse"].items() if a != NONE}
                 self.result = ("In use by another program: " + ", ".join(failed)) if failed else "Applied."
+                self.pad_map = {PAD[n]: a for n, a in self.cfg.get("controller", {}).items() if n in PAD and a != NONE}
                 if not hook and self.mouse_map:
                     self.result = "Could not hook the mouse."
             elif msg.message in (WM_HOTKEY, WM_RUN):
@@ -440,10 +534,11 @@ def type_ahead(event):
 class ActionPicker(ttk.Frame):
     """Action dropdown plus a text box that is used when 'Custom key combo' is chosen."""
 
-    def __init__(self, parent, value, on_change=None):
+    def __init__(self, parent, value, on_change=None, actions=None):
         super().__init__(parent)
         self.on_change = on_change or (lambda: None)
-        self.combo = ttk.Combobox(self, values=ACTIONS, state="readonly", width=22)
+        self.actions = actions or ACTIONS
+        self.combo = ttk.Combobox(self, values=self.actions, state="readonly", width=22)
         self.entry = ttk.Entry(self, width=18)
         self.combo.pack(side="left")
         self.entry.pack(side="left", padx=(6, 0))
@@ -466,7 +561,7 @@ class ActionPicker(ttk.Frame):
             self.combo.set(CUSTOM)
             self.entry.insert(0, value[7:].strip())
         else:
-            self.combo.set(value if value in ACTIONS else NONE)
+            self.combo.set(value if value in self.actions else NONE)
         self._sync()
 
 
@@ -493,8 +588,14 @@ class App(tk.Tk):
         self.hk = InputThread()
         self.hk.start()
         cfg = load()
-        frm = ttk.Frame(self, padding=14)
-        frm.grid()
+        outer = ttk.Frame(self, padding=14)
+        outer.grid()
+        nb = ttk.Notebook(outer)
+        nb.grid(row=0, column=0, sticky="w")
+        frm = ttk.Frame(nb, padding=(10, 10))
+        nb.add(frm, text="Keys and mouse")
+        pad = ttk.Frame(nb, padding=(10, 10))
+        nb.add(pad, text="Controller")
         ttk.Label(frm, text="Keyboard", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
         self.key_rows = []
         for i, row in enumerate(cfg["keys"]):
@@ -513,20 +614,33 @@ class App(tk.Tk):
             act.grid(row=7 + i, column=1, pady=4, padx=12)
             self.mouse_rows[name] = act
         ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        note = ("Xbox / XInput controller. A button still does what it normally does in games and Windows; this adds an\n"
+                "action on top. To stop Game Bar opening on Home, turn off Settings > Gaming > Xbox Game Bar >\n"
+                "\"Open Xbox Game Bar using this button on a controller\".")
+        ttk.Label(pad, text=note, foreground="#555", justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.playnite = tk.BooleanVar(value=cfg["playnite"])
+        ttk.Checkbutton(pad, text="Open Playnite (fullscreen) when a controller connects", variable=self.playnite,
+                        command=self.changed).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.pad_rows = {}
+        for i, name in enumerate(PAD):
+            ttk.Label(pad, text=name, font=("Segoe UI", 9, "bold" if i == 0 else "normal")).grid(row=i + 2, column=0, sticky="w")
+            act = ActionPicker(pad, cfg["controller"][name], self.changed, PAD_ACTIONS)
+            act.grid(row=i + 2, column=1, pady=3, padx=12)
+            self.pad_rows[name] = act
         self.auto = tk.BooleanVar(value=cfg["autostart"])
         try:
             set_autostart(self.auto.get())  # keep the Run entry in sync with the saved choice and the exe's location
         except OSError:
             pass
-        ttk.Checkbutton(frm, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        bar = ttk.Frame(frm)
-        bar.grid(row=12, column=0, columnspan=2, pady=(10, 0), sticky="w")
+        ttk.Checkbutton(outer, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        bar = ttk.Frame(outer)
+        bar.grid(row=2, column=0, pady=(10, 0), sticky="w")
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Reset to defaults", command=self.reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Update", command=self.update).pack(side="left", padx=(0, 8))
         ttk.Button(bar, text="Quit", command=self.quit_app).pack(side="left")
         self.status = tk.StringVar()
-        ttk.Label(frm, textvariable=self.status).grid(row=13, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(outer, textvariable=self.status).grid(row=3, column=0, sticky="w", pady=(6, 0))
         self.protocol("WM_DELETE_WINDOW", self.hide)  # hide to the tray; remaps keep working
         self.tray_events = queue.Queue()
         self.start_tray(base)
@@ -590,13 +704,15 @@ class App(tk.Tk):
         return {
             "keys": [{"key": k.get(), "action": a.get()} for k, a in self.key_rows],
             "mouse": {n: a.get() for n, a in self.mouse_rows.items()},
+            "controller": {n: a.get() for n, a in self.pad_rows.items()},
+            "playnite": self.playnite.get(),
             "autostart": self.auto.get(),
         }
 
     def apply(self):
         self._save_job = None
         cfg = self.current()
-        for what, action in [(r["key"], r["action"]) for r in cfg["keys"]] + list(cfg["mouse"].items()):
+        for what, action in [(r["key"], r["action"]) for r in cfg["keys"]] + list(cfg["mouse"].items()) + list(cfg["controller"].items()):
             if action.startswith("Custom:"):
                 try:
                     parse_combo(action[7:])
@@ -636,8 +752,9 @@ class App(tk.Tk):
         for (k, a), d in zip(self.key_rows, DEFAULTS["keys"]):
             k.set(d["key"])
             a.set(d["action"])
-        for a in self.mouse_rows.values():
+        for a in list(self.mouse_rows.values()) + list(self.pad_rows.values()):
             a.set(NONE)
+        self.playnite.set(True)
         self.apply()
 
     def quit_app(self):
