@@ -25,7 +25,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -318,16 +318,43 @@ def single_instance():
 _typed = {"text": "", "at": 0.0}
 
 
+class _ListboxProxy:
+    """Minimal stand-in for a Tk-created listbox that Python has no widget object for."""
+
+    def __init__(self, path, call):
+        self.path, self.call = path, call
+
+    def selection_clear(self, a, b):
+        self.call(self.path, "selection", "clear", a, b)
+
+    def selection_set(self, i):
+        self.call(self.path, "selection", "set", i)
+
+    def activate(self, i):
+        self.call(self.path, "activate", i)
+
+    def see(self, i):
+        self.call(self.path, "see", i)
+
+
 def type_ahead(event):
     """Typing in a dropdown (closed or open) jumps to the matching entry; repeating a letter cycles."""
     ch = event.char
     if not ch or not ch.isprintable() or event.state & 0x4:  # ignore control keys and Ctrl+key
         return None
     w = event.widget
-    popup = isinstance(w, tk.Listbox)
+    # The open dropdown list is created by Tk itself, so Python hands back its path name as a string.
+    popup = isinstance(w, tk.Listbox) or (isinstance(w, str) and tk._default_root.tk.call("winfo", "class", w) == "Listbox")
     if popup:
-        values = w.get(0, "end")
-        cur = (w.curselection() or (w.index("active"),))[0]
+        if isinstance(w, str):
+            call = tk._default_root.tk.call
+            values = [str(v) for v in call(w, "get", 0, "end")]
+            sel = call(w, "curselection")
+            cur = int(sel[0]) if sel else int(call(w, "index", "active"))
+            w = _ListboxProxy(w, call)
+        else:
+            values = w.get(0, "end")
+            cur = (w.curselection() or (w.index("active"),))[0]
     elif isinstance(w, ttk.Combobox):
         values = list(w.cget("values"))
         cur = w.current()
