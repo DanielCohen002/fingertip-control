@@ -12,6 +12,14 @@ import tkinter as tk
 from ctypes import wintypes
 from tkinter import ttk
 
+try:  # render sharp on high-DPI screens instead of being bitmap-scaled by Windows
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+except (AttributeError, OSError):
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 LRESULT = ctypes.c_ssize_t
@@ -25,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -46,9 +54,10 @@ COMBO = {"Copy": (0x11, 0x43), "Paste": (0x11, 0x56), "Undo": (0x11, 0x5A),
          "Clipboard history": (0x5B, 0x56)}  # Ctrl+C / Ctrl+V / Ctrl+Z / Win+V
 MIC = ["Mute / unmute mic", "Mic volume up", "Mic volume down"]
 CLICKS = ["Middle click", "Double click"]
+POWER = ["Sleep", "Hibernate"]
 DISABLE = "Disable this button"
 CUSTOM = "Custom key combo"
-ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + [CUSTOM, DISABLE]
+ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + POWER + [CUSTOM, DISABLE]
 MODS = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "windows": 0x5B, "super": 0x5B}
 NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "delete": 0x2E,
          "del": 0x2E, "backspace": 0x08, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D,
@@ -135,6 +144,19 @@ def click(down, up, times=1):
         user32.mouse_event(up, 0, 0, 0, 0)
 
 
+def power(action):
+    """Sleep or hibernate. Returns an error message, or "" on success."""
+    if action == "Sleep":
+        # Run off the hook thread: the call can block until the PC wakes up again.
+        threading.Thread(target=ctypes.windll.powrprof.SetSuspendState, args=(0, 0, 0), daemon=True).start()
+        return ""
+    r = subprocess.run(["shutdown", "/h"], capture_output=True, text=True,
+                       creationflags=0x08000000)  # CREATE_NO_WINDOW
+    if r.returncode:
+        return "Hibernate failed (turn it on with: powercfg /hibernate on)."
+    return ""
+
+
 def mic_volume():
     from comtypes import CLSCTX_ALL
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
@@ -156,6 +178,10 @@ def do_action(action):
         click(0x20, 0x40)
     elif action == "Double click":
         click(0x02, 0x04, 2)
+    elif action in POWER:
+        err = power(action)
+        if err:
+            raise RuntimeError(err)
     elif action in MIC:
         vol = mic_volume()
         if action == "Mute / unmute mic":
