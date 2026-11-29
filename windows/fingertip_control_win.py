@@ -10,7 +10,7 @@ import time
 import urllib.request
 import tkinter as tk
 from ctypes import wintypes
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 try:  # render sharp on high-DPI screens instead of being bitmap-scaled by Windows
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -59,7 +59,8 @@ CLICKS = ["Middle click", "Double click"]
 POWER = ["Sleep", "Hibernate"]
 DISABLE = "Disable this button"
 CUSTOM = "Custom key combo"
-ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + POWER + [CUSTOM, DISABLE]
+OPEN_APP = "Open application..."
+ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + POWER + [CUSTOM, OPEN_APP, DISABLE]
 MODS = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "windows": 0x5B, "super": 0x5B}
 NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "delete": 0x2E,
          "del": 0x2E, "backspace": 0x08, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D,
@@ -189,6 +190,11 @@ def do_action(action):
         press(*COMBO[action])
     elif action.startswith("Custom:"):
         press(*parse_combo(action[7:]))
+    elif action.startswith("App:"):
+        path = action[4:].strip()
+        if not os.path.exists(path):
+            raise RuntimeError(f"can't find {path}")
+        os.startfile(path, cwd=os.path.dirname(path) or None)  # also works for shortcuts (.lnk) and other files
     elif action == "Middle click":
         click(0x20, 0x40)
     elif action == "Double click":
@@ -542,16 +548,37 @@ class ActionPicker(ttk.Frame):
         self.entry = ttk.Entry(self, width=18)
         self.combo.pack(side="left")
         self.entry.pack(side="left", padx=(6, 0))
+        self.browse = ttk.Button(self, text="Browse...", width=9, command=self._browse)
+        self.browse.pack(side="left", padx=(6, 0))
         self.combo.bind("<<ComboboxSelected>>", lambda e: (self._sync(), self.on_change()))
         self.entry.bind("<KeyRelease>", lambda e: self.on_change())
+        self._shown = None
         self.set(value)
 
     def _sync(self):
-        self.entry.configure(state="normal" if self.combo.get() == CUSTOM else "disabled")
+        choice = self.combo.get()
+        if choice != self._shown:  # switching between combo / app path: don't carry the text across
+            self.entry.configure(state="normal")
+            self.entry.delete(0, "end")
+            self._shown = choice
+        self.entry.configure(state="normal" if choice in (CUSTOM, OPEN_APP) else "disabled")
+        self.browse.configure(state="normal" if choice == OPEN_APP else "disabled")
+
+    def _browse(self):
+        path = filedialog.askopenfilename(
+            title="Choose an application",
+            filetypes=[("Applications and shortcuts", "*.exe *.lnk *.bat *.cmd"), ("All files", "*.*")])
+        if path:
+            self.entry.configure(state="normal")
+            self.entry.delete(0, "end")
+            self.entry.insert(0, os.path.normpath(path))
+            self.on_change()
 
     def get(self):
         if self.combo.get() == CUSTOM:
             return "Custom: " + self.entry.get().strip()
+        if self.combo.get() == OPEN_APP:
+            return "App: " + self.entry.get().strip().strip('"')
         return self.combo.get()
 
     def set(self, value):
@@ -560,8 +587,12 @@ class ActionPicker(ttk.Frame):
         if value.startswith("Custom:"):
             self.combo.set(CUSTOM)
             self.entry.insert(0, value[7:].strip())
+        elif value.startswith("App:"):
+            self.combo.set(OPEN_APP)
+            self.entry.insert(0, value[4:].strip())
         else:
             self.combo.set(value if value in self.actions else NONE)
+        self._shown = self.combo.get()
         self._sync()
 
 
@@ -719,6 +750,9 @@ class App(tk.Tk):
                 except ValueError as e:
                     self.status.set(f"{what}: {e}")
                     return
+            elif action.startswith("App:") and not os.path.exists(action[4:].strip()):
+                self.status.set(f"{what}: choose an application with Browse...")
+                return
         keys = [r["key"] for r in cfg["keys"] if r["action"] != NONE]
         if len(keys) != len(set(keys)):
             self.status.set("Each key can only be used once.")
