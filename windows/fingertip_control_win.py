@@ -33,12 +33,14 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
 WM_RUN = WM_APP + 1  # run an action requested by the mouse hook
-WH_MOUSE_LL = 14
+WH_MOUSE_LL, WH_KEYBOARD_LL = 14, 13
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+LLKHF_INJECTED = 0x10
 WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP = 0x0207, 0x0208, 0x020B, 0x020C
 LLMHF_INJECTED = 0x01
 KEYUP = 0x0002
@@ -197,6 +199,11 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
                 ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 
 
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
 class InputThread(threading.Thread):
     """Owns the global hotkeys and the mouse hook (both need a message loop on one thread)."""
 
@@ -208,7 +215,25 @@ class InputThread(threading.Thread):
         self.tid = None
         self.pending = []
         self.mouse_map = {}  # "middle" / 1 / 2 -> action
+        self.key_map = {}  # vk -> action, for keys Windows won't let RegisterHotKey have (F12)
+        self.held = set()
         self._proc = HOOKPROC(self._mouse_proc)  # keep a reference so it isn't garbage collected
+        self._kproc = HOOKPROC(self._key_proc)
+
+    def _key_proc(self, code, wparam, lparam):
+        if code >= 0 and self.key_map and wparam in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP):
+            info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+            action = self.key_map.get(info.vkCode)
+            if action and not info.flags & LLKHF_INJECTED:
+                if wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                    if info.vkCode not in self.held:  # fire once, not on auto-repeat
+                        self.held.add(info.vkCode)
+                        self.pending.append(action)
+                        user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
+                else:
+                    self.held.discard(info.vkCode)
+                return 1  # swallow the key so the foreground app (e.g. browser dev tools) never sees it
+        return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _mouse_proc(self, code, wparam, lparam):
         if code >= 0 and wparam in (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP):
@@ -236,18 +261,21 @@ class InputThread(threading.Thread):
         msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # create the message queue
         hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+        khook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kproc, kernel32.GetModuleHandleW(None), 0)
         self.ready.set()
         active = {}
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_APP:
                 for hid in active:
                     user32.UnregisterHotKey(None, hid)
-                active, failed = {}, []
+                active, failed, self.key_map = {}, [], {}
                 for i, row in enumerate(self.cfg["keys"]):
                     if row["action"] == NONE:
                         continue
                     if user32.RegisterHotKey(None, i + 1, 0, KEYS[row["key"]]):
                         active[i + 1] = row["action"]
+                    elif khook:  # Windows reserves F12 for debuggers, so hook the key instead
+                        self.key_map[KEYS[row["key"]]] = row["action"]
                     else:
                         failed.append(row["key"])
                 self.mouse_map = {MOUSE[n]: a for n, a in self.cfg["mouse"].items() if a != NONE}
@@ -261,8 +289,9 @@ class InputThread(threading.Thread):
                         do_action(action)
                 except Exception as e:  # noqa: BLE001
                     self.result = f"Action failed: {e}"
-        if hook:
-            user32.UnhookWindowsHookEx(hook)
+        for h in (hook, khook):
+            if h:
+                user32.UnhookWindowsHookEx(h)
 
     def set_cfg(self, cfg):
         self.ready.wait()
