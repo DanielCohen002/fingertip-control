@@ -6,6 +6,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import tkinter as tk
 from ctypes import wintypes
@@ -24,7 +25,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -89,7 +90,7 @@ DEFAULTS = {
         {"key": "F8", "action": "Volume up"},
     ],
     "mouse": {name: NONE for name in MOUSE},
-    "autostart": False,
+    "autostart": True,
 }
 
 
@@ -104,6 +105,8 @@ def load():
             if len(data.get("keys", [])) == 4:
                 cfg["keys"] = data["keys"]
             cfg["mouse"].update({k: v for k, v in data.get("mouse", {}).items() if k in MOUSE})
+            if isinstance(data.get("autostart"), bool):
+                cfg["autostart"] = data["autostart"]
     except (OSError, ValueError):
         pass
     return cfg
@@ -111,8 +114,12 @@ def load():
 
 def save(cfg):
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
-    with open(CONFIG, "w") as f:
+    tmp = CONFIG + ".tmp"  # write then swap, so a shutdown mid-write can't corrupt the settings
+    with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, CONFIG)
 
 
 def press(*vks):
@@ -308,16 +315,58 @@ def single_instance():
     return False
 
 
+_typed = {"text": "", "at": 0.0}
+
+
+def type_ahead(event):
+    """Typing in a dropdown (closed or open) jumps to the matching entry; repeating a letter cycles."""
+    ch = event.char
+    if not ch or not ch.isprintable() or event.state & 0x4:  # ignore control keys and Ctrl+key
+        return None
+    w = event.widget
+    popup = isinstance(w, tk.Listbox)
+    if popup:
+        values = w.get(0, "end")
+        cur = (w.curselection() or (w.index("active"),))[0]
+    elif isinstance(w, ttk.Combobox):
+        values = list(w.cget("values"))
+        cur = w.current()
+    else:
+        return None
+    now = time.monotonic()
+    text = (_typed["text"] if now - _typed["at"] < 0.8 else "") + ch.lower()
+    _typed.update(text=text, at=now)
+    cycling = len(set(text)) == 1
+    prefix = text[0] if cycling else text
+    start = cur + 1 if cycling or cur < 0 else cur
+    n = len(values)
+    for off in range(n):
+        i = (start + off) % n
+        if values[i].lower().startswith(prefix):
+            if popup:
+                w.selection_clear(0, "end")
+                w.selection_set(i)
+                w.activate(i)
+                w.see(i)
+            else:
+                w.current(i)
+                w.event_generate("<<ComboboxSelected>>")
+            break
+    return "break"
+
+
 class ActionPicker(ttk.Frame):
     """Action dropdown plus a text box that is used when 'Custom key combo' is chosen."""
 
-    def __init__(self, parent, value):
+    def __init__(self, parent, value, on_change=None):
         super().__init__(parent)
+        self.on_change = on_change or (lambda: None)
         self.combo = ttk.Combobox(self, values=ACTIONS, state="readonly", width=22)
         self.entry = ttk.Entry(self, width=18)
         self.combo.pack(side="left")
         self.entry.pack(side="left", padx=(6, 0))
-        self.combo.bind("<<ComboboxSelected>>", lambda e: self._sync())
+        self.combo.bind("<<ComboboxSelected>>", lambda e: (self._sync(), self.on_change()))
+        self.entry.bind("<KeyRelease>", lambda e: self.on_change())
         self.set(value)
 
     def _sync(self):
@@ -342,6 +391,10 @@ class ActionPicker(ttk.Frame):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        self.withdraw()  # always start hidden in the tray
+        self._save_job = None
+        self.bind_class("TCombobox", "<KeyPress>", type_ahead, add="+")
+        self.bind_class("Listbox", "<KeyPress>", type_ahead, add="+")
         if getattr(sys, "frozen", False):  # clean up after a previous update
             try:
                 os.remove(sys.executable + ".old")
@@ -365,7 +418,8 @@ class App(tk.Tk):
         for i, row in enumerate(cfg["keys"]):
             key = ttk.Combobox(frm, values=list(KEYS), state="readonly", width=16)
             key.set(row["key"] if row["key"] in KEYS else "F5")
-            act = ActionPicker(frm, row["action"])
+            key.bind("<<ComboboxSelected>>", lambda e: self.changed())
+            act = ActionPicker(frm, row["action"], self.changed)
             key.grid(row=i + 1, column=0, pady=4, sticky="w")
             act.grid(row=i + 1, column=1, pady=4, padx=12)
             self.key_rows.append((key, act))
@@ -373,13 +427,16 @@ class App(tk.Tk):
         self.mouse_rows = {}
         for i, name in enumerate(MOUSE):
             ttk.Label(frm, text=name).grid(row=7 + i, column=0, sticky="w")
-            act = ActionPicker(frm, cfg["mouse"][name])
+            act = ActionPicker(frm, cfg["mouse"][name], self.changed)
             act.grid(row=7 + i, column=1, pady=4, padx=12)
             self.mouse_rows[name] = act
         ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.auto = tk.BooleanVar(value=autostart_enabled())
-        ttk.Checkbutton(frm, text="Start with Windows", variable=self.auto,
-                        command=lambda: set_autostart(self.auto.get())).grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.auto = tk.BooleanVar(value=cfg["autostart"])
+        try:
+            set_autostart(self.auto.get())  # keep the Run entry in sync with the saved choice and the exe's location
+        except OSError:
+            pass
+        ttk.Checkbutton(frm, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
         bar = ttk.Frame(frm)
         bar.grid(row=12, column=0, columnspan=2, pady=(10, 0), sticky="w")
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
@@ -388,13 +445,13 @@ class App(tk.Tk):
         ttk.Button(bar, text="Quit", command=self.quit_app).pack(side="left")
         self.status = tk.StringVar()
         ttk.Label(frm, textvariable=self.status).grid(row=13, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        self.protocol("WM_DELETE_WINDOW", self.withdraw)  # hide to the tray; remaps keep working
+        self.protocol("WM_DELETE_WINDOW", self.hide)  # hide to the tray; remaps keep working
         self.tray_events = queue.Queue()
         self.start_tray(base)
         self.after(150, self.poll_tray)
         self.apply()
-        if "--minimized" in sys.argv:
-            self.withdraw()
+        if not self.tray:  # no tray icon to restore from, so minimize to the taskbar instead
+            self.iconify()
 
     def start_tray(self, base):
         try:
@@ -409,6 +466,28 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001  (no tray available: closing just minimizes)
             self.tray = None
             self.protocol("WM_DELETE_WINDOW", self.iconify)
+
+    def hide(self):
+        self.flush()
+        self.withdraw()
+
+    def changed(self):
+        """A setting was edited: save it shortly after the last change, no Apply click needed."""
+        if self._save_job:
+            self.after_cancel(self._save_job)
+        self._save_job = self.after(400, self.apply)
+
+    def flush(self):
+        if self._save_job:
+            self.after_cancel(self._save_job)
+            self.apply()
+
+    def toggle_autostart(self):
+        try:
+            set_autostart(self.auto.get())
+        except OSError as e:
+            self.status.set(f"Couldn't change startup setting: {e}")
+        self.apply()
 
     def poll_tray(self):
         try:
@@ -433,6 +512,7 @@ class App(tk.Tk):
         }
 
     def apply(self):
+        self._save_job = None
         cfg = self.current()
         for what, action in [(r["key"], r["action"]) for r in cfg["keys"]] + list(cfg["mouse"].items()):
             if action.startswith("Custom:"):
@@ -476,8 +556,10 @@ class App(tk.Tk):
             a.set(d["action"])
         for a in self.mouse_rows.values():
             a.set(NONE)
+        self.apply()
 
     def quit_app(self):
+        self.flush()
         if getattr(self, "tray", None):
             self.tray.stop()
         if self.hk.tid:
