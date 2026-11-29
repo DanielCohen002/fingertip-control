@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "FingertipControl"
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 REPO = "DanielCohen002/fingertip-control"
 CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
@@ -111,7 +111,8 @@ DEFAULTS = {
     ],
     "mouse": {name: NONE for name in MOUSE},
     "controller": {name: NONE for name in PAD},
-    "playnite": True,
+    "connect_open": True,
+    "connect_app": PLAYNITE if os.path.exists(PLAYNITE) else "",
     "autostart": True,
 }
 
@@ -128,8 +129,12 @@ def load():
                 cfg["keys"] = data["keys"]
             cfg["mouse"].update({k: v for k, v in data.get("mouse", {}).items() if k in MOUSE})
             cfg["controller"].update({k: v for k, v in data.get("controller", {}).items() if k in PAD})
-            if isinstance(data.get("playnite"), bool):
-                cfg["playnite"] = data["playnite"]
+            if isinstance(data.get("connect_open"), bool):
+                cfg["connect_open"] = data["connect_open"]
+            elif isinstance(data.get("playnite"), bool):  # setting from before the app was choosable
+                cfg["connect_open"] = data["playnite"]
+            if isinstance(data.get("connect_app"), str):
+                cfg["connect_app"] = data["connect_app"]
             if isinstance(data.get("autostart"), bool):
                 cfg["autostart"] = data["autostart"]
     except (OSError, ValueError):
@@ -191,10 +196,7 @@ def do_action(action):
     elif action.startswith("Custom:"):
         press(*parse_combo(action[7:]))
     elif action.startswith("App:"):
-        path = action[4:].strip()
-        if not os.path.exists(path):
-            raise RuntimeError(f"can't find {path}")
-        os.startfile(path, cwd=os.path.dirname(path) or None)  # also works for shortcuts (.lnk) and other files
+        open_app(action[4:].strip())
     elif action == "Middle click":
         click(0x20, 0x40)
     elif action == "Double click":
@@ -242,23 +244,36 @@ def load_xinput():
     return None
 
 
-def playnite_running():
+def app_running(path):
+    """True if a program with this exe name is running (Playnite's two windows count as one app)."""
+    name = os.path.basename(path).lower()
+    if not name.endswith(".exe"):
+        return False  # a shortcut or script: can't tell, so just launch it
+    names = {name}
+    if name.startswith("playnite."):
+        names |= {"playnite.fullscreenapp.exe", "playnite.desktopapp.exe"}
     r = subprocess.run(["tasklist", "/NH"], capture_output=True, text=True, creationflags=0x08000000)
-    return "Playnite.FullscreenApp.exe" in r.stdout or "Playnite.DesktopApp.exe" in r.stdout
+    out = r.stdout.lower()
+    return any(n in out for n in names)
 
 
-def launch_playnite():
-    if os.path.exists(PLAYNITE):
-        subprocess.Popen([PLAYNITE], creationflags=0x08000000)
+def open_app(path):
+    if not os.path.exists(path):
+        raise RuntimeError(f"can't find {path}")
+    os.startfile(path, cwd=os.path.dirname(path) or None)  # also works for shortcuts (.lnk) and other files
 
 
 class PadThread(threading.Thread):
-    """Polls up to four Xbox controllers: queues mapped actions on button presses, opens Playnite on connect."""
+    """Polls up to four Xbox controllers: queues mapped actions on button presses, opens the chosen app on connect."""
 
     def __init__(self, hk):
         super().__init__(daemon=True)
         self.hk = hk
         self.last = {}
+
+    def connect_wanted(self):
+        cfg = self.hk.cfg
+        return bool(cfg.get("connect_open") and cfg.get("connect_app", "").strip())
 
     def run(self):
         get = load_xinput()
@@ -266,11 +281,11 @@ class PadThread(threading.Thread):
             return
         state = XINPUT_STATE()
         slots = {}  # slot -> next time to look again (empty slots are slow to query)
-        seen = set()  # slots with a controller; ones already plugged in at startup don't trigger Playnite
+        seen = set()  # slots with a controller; ones already plugged in at startup don't open the app
         first = True
         while True:
             pad_map = self.hk.pad_map
-            if not pad_map and not self.hk.cfg.get("playnite"):
+            if not pad_map and not self.connect_wanted():
                 self.last.clear()
                 time.sleep(0.3)
                 continue
@@ -285,11 +300,12 @@ class PadThread(threading.Thread):
                     continue
                 if slot not in seen:
                     seen.add(slot)
-                    if not first and self.hk.cfg.get("playnite"):
+                    if not first and self.connect_wanted():
+                        path = self.hk.cfg["connect_app"].strip().strip('"')
                         try:
-                            if not playnite_running():
-                                launch_playnite()
-                        except OSError:
+                            if not app_running(path):
+                                open_app(path)
+                        except (OSError, RuntimeError):
                             pass
                 down = state.buttons & ~self.last.get(slot, state.buttons)  # first poll never fires
                 self.last[slot] = state.buttons
@@ -550,6 +566,7 @@ class ActionPicker(ttk.Frame):
         self.entry.pack(side="left", padx=(6, 0))
         self.browse = ttk.Button(self, text="Browse...", width=9, command=self._browse)
         self.browse.pack(side="left", padx=(6, 0))
+        self.browse.pack_forget()  # only shown for "Open application..."
         self.combo.bind("<<ComboboxSelected>>", lambda e: (self._sync(), self.on_change()))
         self.entry.bind("<KeyRelease>", lambda e: self.on_change())
         self._shown = None
@@ -562,7 +579,10 @@ class ActionPicker(ttk.Frame):
             self.entry.delete(0, "end")
             self._shown = choice
         self.entry.configure(state="normal" if choice in (CUSTOM, OPEN_APP) else "disabled")
-        self.browse.configure(state="normal" if choice == OPEN_APP else "disabled")
+        if choice == OPEN_APP:
+            self.browse.pack(side="left", padx=(6, 0))
+        else:
+            self.browse.pack_forget()
 
     def _browse(self):
         path = filedialog.askopenfilename(
@@ -649,9 +669,16 @@ class App(tk.Tk):
                 "action on top. To stop Game Bar opening on Home, turn off Settings > Gaming > Xbox Game Bar >\n"
                 "\"Open Xbox Game Bar using this button on a controller\".")
         ttk.Label(pad, text=note, foreground="#555", justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        self.playnite = tk.BooleanVar(value=cfg["playnite"])
-        ttk.Checkbutton(pad, text="Open Playnite (fullscreen) when a controller connects", variable=self.playnite,
-                        command=self.changed).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.connect_open = tk.BooleanVar(value=cfg["connect_open"])
+        conn = ttk.Frame(pad)
+        conn.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Checkbutton(conn, text="Open an app when a controller connects:", variable=self.connect_open,
+                        command=self.changed).pack(side="left")
+        self.connect_app = ttk.Entry(conn, width=34)
+        self.connect_app.insert(0, cfg["connect_app"])
+        self.connect_app.bind("<KeyRelease>", lambda e: self.changed())
+        self.connect_app.pack(side="left", padx=(6, 0))
+        ttk.Button(conn, text="Browse...", width=9, command=self.browse_connect_app).pack(side="left", padx=(6, 0))
         self.pad_rows = {}
         for i, name in enumerate(PAD):
             ttk.Label(pad, text=name, font=("Segoe UI", 9, "bold" if i == 0 else "normal")).grid(row=i + 2, column=0, sticky="w")
@@ -672,6 +699,7 @@ class App(tk.Tk):
         ttk.Button(bar, text="Quit", command=self.quit_app).pack(side="left")
         self.status = tk.StringVar()
         ttk.Label(outer, textvariable=self.status).grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(outer, text=f"Version {VERSION}", foreground="#777").grid(row=4, column=0, sticky="w", pady=(6, 0))
         self.protocol("WM_DELETE_WINDOW", self.hide)  # hide to the tray; remaps keep working
         self.tray_events = queue.Queue()
         self.start_tray(base)
@@ -736,7 +764,8 @@ class App(tk.Tk):
             "keys": [{"key": k.get(), "action": a.get()} for k, a in self.key_rows],
             "mouse": {n: a.get() for n, a in self.mouse_rows.items()},
             "controller": {n: a.get() for n, a in self.pad_rows.items()},
-            "playnite": self.playnite.get(),
+            "connect_open": self.connect_open.get(),
+            "connect_app": self.connect_app.get().strip().strip('"'),
             "autostart": self.auto.get(),
         }
 
@@ -753,6 +782,9 @@ class App(tk.Tk):
             elif action.startswith("App:") and not os.path.exists(action[4:].strip()):
                 self.status.set(f"{what}: choose an application with Browse...")
                 return
+        if cfg["connect_open"] and cfg["connect_app"] and not os.path.exists(cfg["connect_app"]):
+            self.status.set("Controller connect app: file not found.")
+            return
         keys = [r["key"] for r in cfg["keys"] if r["action"] != NONE]
         if len(keys) != len(set(keys)):
             self.status.set("Each key can only be used once.")
@@ -760,6 +792,16 @@ class App(tk.Tk):
         save(cfg)
         self.hk.set_cfg(cfg)
         self.after(300, lambda: self.status.set(self.hk.result))
+
+    def browse_connect_app(self):
+        path = filedialog.askopenfilename(
+            title="Choose an application",
+            filetypes=[("Applications and shortcuts", "*.exe *.lnk *.bat *.cmd"), ("All files", "*.*")])
+        if path:
+            self.connect_app.delete(0, "end")
+            self.connect_app.insert(0, os.path.normpath(path))
+            self.connect_open.set(True)
+            self.changed()
 
     def update(self):
         self.status.set(f"Checking for updates (v{VERSION})...")
@@ -788,7 +830,9 @@ class App(tk.Tk):
             a.set(d["action"])
         for a in list(self.mouse_rows.values()) + list(self.pad_rows.values()):
             a.set(NONE)
-        self.playnite.set(True)
+        self.connect_open.set(DEFAULTS["connect_open"])
+        self.connect_app.delete(0, "end")
+        self.connect_app.insert(0, DEFAULTS["connect_app"])
         self.apply()
 
     def quit_app(self):
