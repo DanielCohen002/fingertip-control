@@ -26,7 +26,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp dist/Pips.exe dist/FingertipControl.exe  # same file under the old name, so installs from before the rename can still update
-          gh release create "${{ github.ref_name }}" dist/Pips.exe dist/FingertipControl.exe \
+          gh release create "${{ github.ref_name }}" dist/Pips.exe \
             --title "Pips ${{ github.ref_name }}" \
-            --notes "Download Pips.exe below (FingertipControl.exe is the same file under its old name, kept so older versions can update). No install or Python needed. Windows may show a SmartScreen warning because the app is unsigned (click More info, then Run anyway)."
+            --notes "Download Pips.exe below. No install or Python needed. Windows may show a SmartScreen warning because the app is unsigned (click More info, then Run anyway)."

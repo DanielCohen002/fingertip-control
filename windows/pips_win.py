@@ -33,12 +33,10 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-OLD_APP = "FingertipControl"  # name before the rename: settings and the startup entry are migrated from it
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
-OLD_CONFIG = os.path.join(APPDATA, OLD_APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
 WM_RUN = WM_APP + 1  # run an action requested by the mouse hook
 WH_MOUSE_LL, WH_KEYBOARD_LL = 14, 13
@@ -123,7 +121,7 @@ DEFAULTS = {
 def load():
     cfg = json.loads(json.dumps(DEFAULTS))
     try:
-        with open(CONFIG if os.path.exists(CONFIG) else OLD_CONFIG) as f:
+        with open(CONFIG) as f:
             data = json.load(f)
         if isinstance(data, list) and len(data) == 4:  # config from the first version
             cfg["keys"] = data
@@ -430,10 +428,9 @@ def check_update():
         data = json.load(r)
     if _version(data["tag_name"]) <= _version(VERSION):
         return None
-    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
-    for name in ("Pips.exe", "FingertipControl.exe"):  # releases ship both names; old installs only look for the second
-        if name in assets:
-            return data["tag_name"], assets[name]
+    for a in data.get("assets", []):
+        if a["name"] == "Pips.exe":
+            return data["tag_name"], a["browser_download_url"]
     return None
 
 
@@ -453,10 +450,6 @@ def set_autostart(on):
     import winreg
     exe = f'"{sys.executable}"' if getattr(sys, "frozen", False) else f'"{sys.executable}" "{os.path.abspath(__file__)}"'
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
-        try:
-            winreg.DeleteValue(k, OLD_APP)  # drop the startup entry from before the rename
-        except FileNotFoundError:
-            pass
         if on:
             winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, exe + " --minimized")
         else:
@@ -480,8 +473,8 @@ def single_instance():
     """Return False if another copy is already running (and bring its window forward)."""
     wait = 5 if "--after-update" in sys.argv else 0  # the old copy is still shutting down
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    for _ in range(wait * 10 + 1):  # the lock name below is unchanged on purpose: an old copy shutting down after an update holds it
-        k32.CreateMutexW(None, False, "Local\\FingertipControlSingleInstance")
+    for _ in range(wait * 10 + 1):
+        k32.CreateMutexW(None, False, "Local\\PipsSingleInstance")
         if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
             return True
         if wait:
