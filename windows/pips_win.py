@@ -1,4 +1,4 @@
-"""Fingertip Control (Windows): remap F-keys and mouse buttons to simple actions."""
+"""Pips (Windows): remap F-keys and mouse buttons to simple actions."""
 import ctypes
 import json
 import os
@@ -32,10 +32,13 @@ user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM
 user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
-APP = "FingertipControl"
-VERSION = "1.7.2"
+APP = "Pips"
+OLD_APP = "FingertipControl"  # name before the rename: settings and the startup entry are migrated from it
+VERSION = "1.8.0"
 REPO = "DanielCohen002/fingertip-control"
-CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP, "config.json")
+APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
+CONFIG = os.path.join(APPDATA, APP, "config.json")
+OLD_CONFIG = os.path.join(APPDATA, OLD_APP, "config.json")
 WM_HOTKEY, WM_APP, WM_QUIT = 0x0312, 0x8000, 0x0012
 WM_RUN = WM_APP + 1  # run an action requested by the mouse hook
 WH_MOUSE_LL, WH_KEYBOARD_LL = 14, 13
@@ -120,7 +123,7 @@ DEFAULTS = {
 def load():
     cfg = json.loads(json.dumps(DEFAULTS))
     try:
-        with open(CONFIG) as f:
+        with open(CONFIG if os.path.exists(CONFIG) else OLD_CONFIG) as f:
             data = json.load(f)
         if isinstance(data, list) and len(data) == 4:  # config from the first version
             cfg["keys"] = data
@@ -422,14 +425,15 @@ def _version(tag):
 def check_update():
     """Return (tag, download_url) if a newer release exists, else None."""
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
-                                 headers={"User-Agent": "FingertipControl"})
+                                 headers={"User-Agent": APP})
     with urllib.request.urlopen(req, timeout=10) as r:
         data = json.load(r)
     if _version(data["tag_name"]) <= _version(VERSION):
         return None
-    for a in data.get("assets", []):
-        if a["name"] == "FingertipControl.exe":
-            return data["tag_name"], a["browser_download_url"]
+    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
+    for name in ("Pips.exe", "FingertipControl.exe"):  # releases ship both names; old installs only look for the second
+        if name in assets:
+            return data["tag_name"], assets[name]
     return None
 
 
@@ -449,6 +453,10 @@ def set_autostart(on):
     import winreg
     exe = f'"{sys.executable}"' if getattr(sys, "frozen", False) else f'"{sys.executable}" "{os.path.abspath(__file__)}"'
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+        try:
+            winreg.DeleteValue(k, OLD_APP)  # drop the startup entry from before the rename
+        except FileNotFoundError:
+            pass
         if on:
             winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, exe + " --minimized")
         else:
@@ -472,14 +480,14 @@ def single_instance():
     """Return False if another copy is already running (and bring its window forward)."""
     wait = 5 if "--after-update" in sys.argv else 0  # the old copy is still shutting down
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    for _ in range(wait * 10 + 1):
+    for _ in range(wait * 10 + 1):  # the lock name below is unchanged on purpose: an old copy shutting down after an update holds it
         k32.CreateMutexW(None, False, "Local\\FingertipControlSingleInstance")
         if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
             return True
         if wait:
             import time
             time.sleep(0.1)
-    hwnd = user32.FindWindowW(None, "Fingertip Control")
+    hwnd = user32.FindWindowW(None, "Pips")
     if hwnd:
         user32.ShowWindow(hwnd, 5)
         user32.SetForegroundWindow(hwnd)
@@ -628,7 +636,7 @@ class App(tk.Tk):
                 os.remove(sys.executable + ".old")
             except OSError:
                 pass
-        self.title("Fingertip Control")
+        self.title("Pips")
         self.resizable(False, False)
         base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         try:
@@ -713,10 +721,10 @@ class App(tk.Tk):
             import pystray
             from PIL import Image
             menu = pystray.Menu(
-                pystray.MenuItem("Show Fingertip Control", lambda: self.tray_events.put("show"), default=True),
+                pystray.MenuItem("Show Pips", lambda: self.tray_events.put("show"), default=True),
                 pystray.MenuItem("Quit", lambda: self.tray_events.put("quit")),
             )
-            self.tray = pystray.Icon(APP, Image.open(os.path.join(base, "assets", "logo.png")), "Fingertip Control", menu)
+            self.tray = pystray.Icon(APP, Image.open(os.path.join(base, "assets", "logo.png")), "Pips", menu)
             self.tray.run_detached()
         except Exception:  # noqa: BLE001  (no tray available: closing just minimizes)
             self.tray = None

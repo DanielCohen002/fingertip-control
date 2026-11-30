@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fingertip Control: remap F-keys and mouse buttons to simple actions on Linux Mint (Cinnamon, X11)."""
+"""Pips: remap F-keys and mouse buttons to simple actions on Linux Mint (Cinnamon, X11)."""
 import ast
 import json
 import os
@@ -11,11 +11,12 @@ import sys
 CONFIG_DIR = os.path.expanduser("~/.config/key-shortcuts")
 CONFIG = os.path.join(CONFIG_DIR, "config.json")
 XBINDKEYS_RC = os.path.join(CONFIG_DIR, "xbindkeysrc")
-AUTOSTART = os.path.expanduser("~/.config/autostart/fingertip-control.desktop")
+AUTOSTART = os.path.expanduser("~/.config/autostart/pips.desktop")
+OLD_AUTOSTART = os.path.expanduser("~/.config/autostart/fingertip-control.desktop")  # name before the rename
 KB_ROOT = "org.cinnamon.desktop.keybindings"
 KB_PATH = "/org/cinnamon/desktop/keybindings/custom-keybindings/"
 PREFIX = "keyshortcut"
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 
 NONE = "None (leave as is)"
 CUSTOM = "Custom key combo"
@@ -144,7 +145,7 @@ def apply_keys(rows):
             wanted[f"{PREFIX}-{row['key']}"] = row["key"]
     for name, key in wanted.items():
         schema = f"{KB_ROOT}.custom-keybinding:{KB_PATH}{name}/"
-        gset(schema, "name", f"Fingertip Control: {key}")
+        gset(schema, "name", f"Pips: {key}")
         gset(schema, "command", f"{me} --run {key}")
         gset(schema, "binding", str([KEYSYM.get(key, key)]))
     gset(KB_ROOT, "custom-list", str(others + list(wanted)))
@@ -184,11 +185,14 @@ def apply_mouse(mouse):
 
 
 def set_autostart(on):
+    if os.path.exists(OLD_AUTOSTART):
+        os.remove(OLD_AUTOSTART)
     if on:
         os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+        here = os.path.dirname(os.path.realpath(__file__))
         with open(AUTOSTART, "w") as f:
-            f.write("[Desktop Entry]\nType=Application\nName=Fingertip Control\n"
-                    f"Exec={os.path.realpath(__file__)} --minimized\nIcon=fingertip-control\n"
+            f.write("[Desktop Entry]\nType=Application\nName=Pips\n"
+                    f"Exec={os.path.realpath(__file__)} --minimized\nIcon={here}/assets/logo.png\n"
                     "X-GNOME-Autostart-enabled=true\n")
     elif os.path.exists(AUTOSTART):
         os.remove(AUTOSTART)
@@ -226,7 +230,7 @@ def run_gui():
 
     class Window(Gtk.Window):
         def __init__(self):
-            super().__init__(title="Fingertip Control")
+            super().__init__(title="Pips")
             icon = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "logo.png")
             if os.path.exists(icon):
                 self.set_icon_from_file(icon)
@@ -358,7 +362,7 @@ def run_gui():
         """Single instance. Closing the window hides it; the app keeps running in the tray."""
 
         def __init__(self):
-            super().__init__(application_id="io.github.danielcohen002.FingertipControl")
+            super().__init__(application_id="io.github.danielcohen002.Pips")
             self.win = None
             self.first = True
 
@@ -396,7 +400,7 @@ def run_gui():
         def make_tray(self):
             logo = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "logo.png")
             menu = Gtk.Menu()
-            for label, handler in (("Show Fingertip Control", self.show_window), ("Quit", lambda *_: self.quit())):
+            for label, handler in (("Show Pips", self.show_window), ("Quit", lambda *_: self.quit())):
                 item = Gtk.MenuItem(label=label)
                 item.connect("activate", handler)
                 menu.append(item)
@@ -406,12 +410,12 @@ def run_gui():
                 from gi.repository import XApp
                 self.tray = XApp.StatusIcon()
                 self.tray.set_icon_name(logo)
-                self.tray.set_tooltip_text("Fingertip Control")
+                self.tray.set_tooltip_text("Pips")
                 self.tray.set_secondary_menu(menu)
                 self.tray.connect("activate", self.toggle_window)
             except (ValueError, ImportError):
                 self.tray = Gtk.StatusIcon.new_from_file(logo)
-                self.tray.set_tooltip_text("Fingertip Control")
+                self.tray.set_tooltip_text("Pips")
                 self.tray.connect("activate", self.toggle_window)
                 self.tray.connect("popup-menu", lambda i, b, t: menu.popup(None, None, Gtk.StatusIcon.position_menu, i, b, t))
 

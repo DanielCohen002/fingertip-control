@@ -15,17 +15,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r windows/requirements.txt
-      - run: pyinstaller --onefile --noconsole --icon assets/icon.ico --add-data "assets/logo.png;assets" --name FingertipControl --collect-submodules comtypes --collect-submodules pycaw --collect-submodules pystray windows/fingertip_control_win.py
+      - run: pyinstaller --onefile --noconsole --icon assets/icon.ico --add-data "assets/logo.png;assets" --name Pips --collect-submodules comtypes --collect-submodules pycaw --collect-submodules pystray windows/pips_win.py
       - uses: actions/upload-artifact@v4
         with:
-          name: FingertipControl-windows
-          path: dist/FingertipControl.exe
+          name: Pips-windows
+          path: dist/Pips.exe
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/FingertipControl.exe \
-            --title "Fingertip Control ${{ github.ref_name }}" \
-            --notes "Download FingertipControl.exe below. No install or Python needed. Windows may show a SmartScreen warning because the app is unsigned (click More info, then Run anyway)."
+          cp dist/Pips.exe dist/FingertipControl.exe  # same file under the old name, so installs from before the rename can still update
+          gh release create "${{ github.ref_name }}" dist/Pips.exe dist/FingertipControl.exe \
+            --title "Pips ${{ github.ref_name }}" \
+            --notes "Download Pips.exe below (FingertipControl.exe is the same file under its old name, kept so older versions can update). No install or Python needed. Windows may show a SmartScreen warning because the app is unsigned (click More info, then Run anyway)."
