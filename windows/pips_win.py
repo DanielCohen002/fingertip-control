@@ -10,7 +10,7 @@ import time
 import urllib.request
 import tkinter as tk
 from ctypes import wintypes
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 try:  # render sharp on high-DPI screens instead of being bitmap-scaled by Windows
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.7"
+VERSION = "1.8.8"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -696,6 +696,7 @@ class App(tk.Tk):
         super().__init__()
         self.withdraw()  # always start hidden in the tray
         self._save_job = None
+        self.applied = None
         self.bind_class("TCombobox", "<KeyPress>", type_ahead, add="+")
         self.bind_class("Listbox", "<KeyPress>", type_ahead, add="+")
         if getattr(sys, "frozen", False):  # clean up after a previous update
@@ -857,8 +858,37 @@ class App(tk.Tk):
             self.protocol("WM_DELETE_WINDOW", self.iconify)
 
     def hide(self):
-        self.flush()
-        self.withdraw()
+        if self.confirm_unapplied():
+            self.withdraw()
+
+    def confirm_unapplied(self):
+        """True if it's fine to close: nothing pending, or the user chose to apply / discard. False = stay open."""
+        if self._save_job:
+            self.after_cancel(self._save_job)
+            self._save_job = None
+        if self.current() == self.applied:
+            return True
+        self.deiconify()
+        answer = messagebox.askyesnocancel("Pips", "You have changes that haven't been applied.\n\nApply them before closing?", parent=self)
+        if answer is None:
+            return False
+        if answer:
+            self.apply()
+            return self.current() == self.applied  # a bad setting stays open with the reason in the status line
+        self.load_widgets(self.applied)
+        return True
+
+    def load_widgets(self, cfg):
+        for (k, a), row in zip(self.key_rows, cfg["keys"]):
+            k.set(row["key"])
+            a.set(row["action"])
+        for n, a in self.mouse_rows.items():
+            a.set(cfg["mouse"].get(n, NONE))
+        for n, a in self.pad_rows.items():
+            a.set(cfg["controller"].get(n, NONE))
+        self.connect_open.set(cfg["connect_open"])
+        self.connect_app.delete(0, "end")
+        self.connect_app.insert(0, cfg["connect_app"])
 
     def changed(self):
         """A setting was edited: save it shortly after the last change, no Apply click needed."""
@@ -924,6 +954,7 @@ class App(tk.Tk):
             self.status.set("Each key can only be used once.")
             return
         save(cfg)
+        self.applied = cfg
         self.hk.set_cfg(cfg)
         self.after(300, lambda: self.status.set(self.hk.result))
 
@@ -950,7 +981,7 @@ class App(tk.Tk):
                 else:
                     self.after(0, lambda: self.status.set(f"Downloading {found[0]}..."))
                     install_update(found[1])
-                    self.after(0, self.quit_app)
+                    self.after(0, lambda: self.quit_app(ask=False))
                     return
             except Exception as e:  # noqa: BLE001
                 msg = f"Update failed: {e}"
@@ -969,7 +1000,9 @@ class App(tk.Tk):
         self.connect_app.insert(0, DEFAULTS["connect_app"])
         self.apply()
 
-    def quit_app(self):
+    def quit_app(self, ask=True):
+        if ask and not self.confirm_unapplied():
+            return
         self.flush()
         if getattr(self, "tray", None):
             self.tray.stop()
