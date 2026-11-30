@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -47,8 +47,19 @@ WM_MOUSEHWHEEL = 0x020E  # sideways scroll: the left / right tilt of a wheel
 LLMHF_INJECTED = 0x01
 KEYUP = 0x0002
 
-TAB_ON, TAB_OFF = "#2d6cdf", "#d9d9d9"
-DOT_OFF, DOT_ON = "#c8c8c8", "#16a34a"
+THEMES = {
+    "Graphite Lime": dict(bg="#16181d", rail="#101216", chip="#20232b", line="#2e323d", fg="#eceff4", dim="#838b9a",
+                          acc="#b6f23a", accfg="#111111", dot_off="#2b2f39", dark=True),
+    "Sapphire": dict(bg="#12161f", rail="#0c0f16", chip="#1b212e", line="#28314a", fg="#e9eefb", dim="#7f8bab",
+                     acc="#4285f4", accfg="#ffffff", dot_off="#242c40", dark=True),
+    "Pip Rainbow": dict(bg="#14161f", rail="#0e0f15", chip="#232638", line="#33385a", fg="#ecedf8", dim="#8a90b4",
+                        acc="#ecedf8", accfg="#14161f", dot_off="#2a2e46", dark=True, rainbow=True),
+    "Light": dict(bg="#f3f4f7", rail="#e6e8ee", chip="#ffffff", line="#d5d8e2", fg="#1a1d27", dim="#6f7588",
+                  acc="#2f6bff", accfg="#ffffff", dot_off="#d3d6e0", dark=False),
+}
+DEFAULT_THEME = "Graphite Lime"
+T = THEMES[DEFAULT_THEME]  # the active theme; App.apply_theme swaps it
+PIP_YELLOW, PIP_RED, PIP_BLUE, PIP_GREEN = "#f7c843", "#f05460", "#4285f4", "#4cc978"  # the logo's pips
 NONE = "None (leave as is)"
 # Media keys are sent as virtual key presses. Mic actions use the Core Audio API (pycaw).
 VK = {
@@ -64,6 +75,21 @@ POWER = ["Sleep", "Hibernate"]
 DISABLE = "Disable this button"
 CUSTOM = "Custom key combo"
 OPEN_APP = "Open application..."
+
+
+def pip_color(action):
+    """Pip Rainbow theme: the colour a row lights up in, by kind of action."""
+    if action in ("Play / Pause", "Next track", "Previous track", "Stop"):
+        return PIP_YELLOW
+    if action in MIC:
+        return PIP_RED
+    if action in ("Mute / unmute speakers", "Volume down", "Volume up"):
+        return PIP_BLUE
+    if action in COMBO:
+        return PIP_GREEN
+    return T["acc"]
+
+
 ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + POWER + [CUSTOM, OPEN_APP, DISABLE]
 MODS = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "windows": 0x5B, "super": 0x5B}
 NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "delete": 0x2E,
@@ -139,6 +165,7 @@ DEFAULTS = {
     "connect_open": True,
     "connect_app": PLAYNITE if os.path.exists(PLAYNITE) else "",
     "autostart": True,
+    "theme": DEFAULT_THEME,
 }
 
 
@@ -162,6 +189,8 @@ def load():
                 cfg["connect_app"] = data["connect_app"]
             if isinstance(data.get("autostart"), bool):
                 cfg["autostart"] = data["autostart"]
+            if data.get("theme") in THEMES:
+                cfg["theme"] = data["theme"]
     except (OSError, ValueError):
         pass
     return cfg
@@ -603,7 +632,7 @@ class Dot(tk.Canvas):
 
     def __init__(self, parent):
         super().__init__(parent, width=26, height=26, highlightthickness=0, bd=0)
-        self.oval = self.create_oval(2, 2, 24, 24, fill=DOT_OFF, outline="")
+        self.oval = self.create_oval(2, 2, 24, 24, fill=T["dot_off"], outline="")
 
     def configure(self, cnf=None, **kw):
         if "fg" in kw:
@@ -773,21 +802,33 @@ class App(tk.Tk):
         self.hk = InputThread()
         self.hk.start()
         cfg = load()
-        outer = ttk.Frame(self, padding=14)
-        outer.grid()
-        # Three big tab buttons on top; the pages are stacked in one cell and the chosen one is raised.
-        tabbar = tk.Frame(outer)
-        tabbar.grid(row=0, column=0, sticky="we")
+        ttk.Style(self).theme_use("clam")
+        self.theme_name = cfg["theme"]
+        shell = tk.Frame(self)
+        shell.pack(fill="both", expand=True)
+        self.rail = tk.Frame(shell, width=64)  # icon rail on the left picks the page
+        self.rail.pack(side="left", fill="y")
+        outer = ttk.Frame(shell, padding=14)
+        outer.pack(side="left", fill="both", expand=True)
+        header = ttk.Frame(outer)
+        header.grid(row=0, column=0, sticky="we")
+        self.title_lbl = ttk.Label(header, style="Title.TLabel")
+        self.title_lbl.pack(side="left")
+        self.theme_box = ttk.Combobox(header, values=list(THEMES), state="readonly", width=14)
+        self.theme_box.set(self.theme_name)
+        self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.set_theme(self.theme_box.get()))
+        self.theme_box.pack(side="right")
+        ttk.Label(header, text="Theme", style="Dim.TLabel").pack(side="right", padx=(0, 6))
         body = ttk.Frame(outer, padding=(10, 12))
         body.grid(row=1, column=0, sticky="w")
         outer.columnconfigure(0, weight=1)
         self.tabs = {}
         pages = {}
-        for col, title in enumerate(("Keyboard", "Mouse", "Controller")):
-            btn = tk.Label(tabbar, text=title, font=("Segoe UI", 11, "bold"), padx=26, pady=9, cursor="hand2")
-            btn.grid(row=0, column=col, sticky="we", padx=(0, 2))
+        glyphs = {"Keyboard": "\u2328", "Mouse": "\U0001F5B1", "Controller": "\U0001F3AE"}
+        for title in ("Keyboard", "Mouse", "Controller"):
+            btn = tk.Label(self.rail, text=glyphs[title], font=("Segoe UI Symbol", 15), width=3, pady=5, cursor="hand2")
+            btn.pack(padx=10, pady=(12 if title == "Keyboard" else 0, 10))
             btn.bind("<Button-1>", lambda e, t=title: self.show_tab(t))
-            tabbar.columnconfigure(col, weight=1)
             self.tabs[title] = btn
             pages[title] = ttk.Frame(body)
             pages[title].grid(row=0, column=0, sticky="nw")
@@ -812,7 +853,7 @@ class App(tk.Tk):
             lbl.grid(row=i, column=2, padx=(0, 4))
             self.key_dots.append(lbl)
             self.key_rows.append((key, act))
-        ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=len(cfg["keys"]), column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Label(frm, text=HELP, style="Dim.TLabel", justify="left").grid(row=len(cfg["keys"]), column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.mouse_rows = {}
         for i, name in enumerate(MOUSE):
             ttk.Label(mse, text=name).grid(row=i, column=0, sticky="w")
@@ -820,11 +861,11 @@ class App(tk.Tk):
             act.grid(row=i, column=1, pady=4, padx=12)
             dot(mse, "mouse", name, i)
             self.mouse_rows[name] = act
-        ttk.Label(mse, text=HELP, foreground="#555", justify="left").grid(row=len(MOUSE), column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Label(mse, text=HELP, style="Dim.TLabel", justify="left").grid(row=len(MOUSE), column=0, columnspan=3, sticky="w", pady=(8, 0))
         note = ("Xbox / XInput controller. A button still does what it normally does in games and Windows; this adds an\n"
                 "action on top. To stop Game Bar opening on Home, turn off Settings > Gaming > Xbox Game Bar >\n"
                 "\"Open Xbox Game Bar using this button on a controller\".")
-        ttk.Label(pad, text=note, foreground="#555", justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        ttk.Label(pad, text=note, style="Dim.TLabel", justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
         self.connect_open = tk.BooleanVar(value=cfg["connect_open"])
         conn = ttk.Frame(pad)
         conn.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 8))
@@ -846,6 +887,7 @@ class App(tk.Tk):
         body.configure(width=max(p.winfo_reqwidth() for p in pages.values()) + 20,
                        height=max(p.winfo_reqheight() for p in pages.values()) + 24)
         body.grid_propagate(False)  # keep the window the same size on every tab
+        self.apply_theme(self.theme_name)
         self.show_tab("Keyboard")
         self.auto = tk.BooleanVar(value=cfg["autostart"])
         try:
@@ -855,13 +897,13 @@ class App(tk.Tk):
         ttk.Checkbutton(outer, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=2, column=0, sticky="w", pady=(8, 0))
         bar = ttk.Frame(outer)
         bar.grid(row=3, column=0, pady=(10, 0), sticky="w")
-        ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
+        ttk.Button(bar, text="Apply", style="Accent.TButton", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Reset to defaults", command=self.reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Update", command=self.update).pack(side="left", padx=(0, 8))
         ttk.Button(bar, text="Quit", command=self.quit_app).pack(side="left")
         self.status = tk.StringVar()
         ttk.Label(outer, textvariable=self.status).grid(row=4, column=0, sticky="w", pady=(6, 0))
-        ttk.Label(outer, text=f"Version {VERSION}", foreground="#777").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(outer, text=f"Version {VERSION}", style="Dim.TLabel").grid(row=5, column=0, sticky="w", pady=(6, 0))
         self.protocol("WM_DELETE_WINDOW", self.hide)  # hide to the tray; remaps keep working
         self.tray_events = queue.Queue()
         self.start_tray(base)
@@ -871,7 +913,67 @@ class App(tk.Tk):
         if not self.tray:  # no tray icon to restore from, so minimize to the taskbar instead
             self.iconify()
 
+    def apply_theme(self, name):
+        global T
+        T = THEMES.get(name, THEMES[DEFAULT_THEME])
+        self.theme_name = name if name in THEMES else DEFAULT_THEME
+        bg, chip, line, fg, dim, acc = T["bg"], T["chip"], T["line"], T["fg"], T["dim"], T["acc"]
+        st = ttk.Style(self)
+        st.configure(".", background=bg, foreground=fg, fieldbackground=chip, bordercolor=line, lightcolor=line,
+                     darkcolor=line, troughcolor=chip, focuscolor=bg, insertcolor=fg)
+        st.configure("TFrame", background=bg)
+        st.configure("TLabel", background=bg, foreground=fg)
+        st.configure("Dim.TLabel", foreground=dim)
+        st.configure("Title.TLabel", font=("Segoe UI", 14, "bold"))
+        st.configure("TButton", background=chip, foreground=fg, bordercolor=line, padding=(10, 4))
+        st.map("TButton", background=[("active", line), ("pressed", line)])
+        st.configure("Accent.TButton", background=acc, foreground=T["accfg"], bordercolor=acc)
+        st.map("Accent.TButton", background=[("active", acc), ("pressed", acc)])
+        st.configure("TCheckbutton", background=bg, foreground=fg, indicatorbackground=chip, indicatorforeground=T["accfg"])
+        st.map("TCheckbutton", background=[("active", bg)], indicatorbackground=[("selected", acc)])
+        st.configure("TCombobox", background=chip, foreground=fg, arrowcolor=fg, bordercolor=line,
+                     selectbackground=chip, selectforeground=fg)
+        st.map("TCombobox", fieldbackground=[("readonly", chip)], foreground=[("readonly", fg)],
+               background=[("active", line), ("readonly", chip)], selectbackground=[("readonly", chip)],
+               selectforeground=[("readonly", fg)])
+        st.configure("TEntry", fieldbackground=chip, foreground=fg, bordercolor=line)
+        st.map("TEntry", fieldbackground=[("disabled", bg)], foreground=[("disabled", dim)])
+        for opt, val in (("background", chip), ("foreground", fg), ("selectBackground", acc), ("selectForeground", T["accfg"])):
+            self.option_add(f"*TCombobox*Listbox.{opt}", val)
+        self.configure(bg=bg)
+        self._paint(self, bg)
+        try:  # dark title bar to match
+            self.update_idletasks()
+            hwnd = user32.GetParent(self.winfo_id())
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(ctypes.c_int(1 if T["dark"] else 0)), 4)
+        except (AttributeError, OSError, tk.TclError):
+            pass
+
+    def _paint(self, widget, bg):
+        """Recolour the plain tk widgets (frames, dots, open dropdown lists) that ttk styles don't reach."""
+        for c in widget.winfo_children():
+            cbg = T["rail"] if c is self.rail else bg
+            if isinstance(c, Dot):
+                c.configure(bg=cbg)
+                c.configure(fg=T["dot_off"])
+            elif isinstance(c, (tk.Frame, tk.Canvas)):
+                c.configure(bg=cbg)
+            elif isinstance(c, ttk.Combobox):
+                try:
+                    self.tk.call(f"{c}.popdown.f.l", "configure", "-background", T["chip"], "-foreground", T["fg"],
+                                 "-selectbackground", T["acc"], "-selectforeground", T["accfg"])
+                except tk.TclError:
+                    pass  # dropdown list not created yet; the option database covers it
+            self._paint(c, cbg)
+
+    def set_theme(self, name):
+        self.apply_theme(name)
+        self.show_tab(self.cur_tab)
+        self.apply()
+
     def show_tab(self, title):
+        self.cur_tab = title
+        self.title_lbl.configure(text=title)
         for name, page in self.pages.items():
             if name == title:
                 page.grid()
@@ -879,7 +981,7 @@ class App(tk.Tk):
                 page.grid_remove()  # tkraise alone leaves the other pages' widgets showing through
         for name, btn in self.tabs.items():
             on = name == title
-            btn.configure(bg=TAB_ON if on else TAB_OFF, fg="white" if on else "#333")
+            btn.configure(bg=T["acc"] if on else T["chip"], fg=T["accfg"] if on else T["dim"])
 
     def poll_flash(self):
         """Light up the row of every key / mouse button / pad button that just fired."""
@@ -887,14 +989,15 @@ class App(tk.Tk):
             while True:
                 group, name = self.hk.flashes.get_nowait()
                 if group == "key":
-                    targets = [d for (k, _), d in zip(self.key_rows, self.key_dots) if key_vk(k.get()) == name]
+                    targets = [(d, a.get()) for (k, a), d in zip(self.key_rows, self.key_dots) if key_vk(k.get()) == name]
                 else:
-                    targets = [self.dots[group][name]] if name in self.dots[group] else []
-                for lbl in targets:
-                    lbl.configure(fg=DOT_ON)
+                    rows = self.mouse_rows if group == "mouse" else self.pad_rows
+                    targets = [(self.dots[group][name], rows[name].get())] if name in self.dots[group] else []
+                for lbl, action in targets:
+                    lbl.configure(fg=pip_color(action) if T.get("rainbow") else T["acc"])
                     if lbl in self._dot_jobs:
                         self.after_cancel(self._dot_jobs[lbl])
-                    self._dot_jobs[lbl] = self.after(150, lambda l=lbl: l.configure(fg=DOT_OFF))
+                    self._dot_jobs[lbl] = self.after(150, lambda l=lbl: l.configure(fg=T["dot_off"]))
         except queue.Empty:
             pass
         self.after(40, self.poll_flash)
@@ -987,6 +1090,7 @@ class App(tk.Tk):
             "connect_open": self.connect_open.get(),
             "connect_app": self.connect_app.get().strip().strip('"'),
             "autostart": self.auto.get(),
+            "theme": self.theme_name,
         }
 
     def apply(self):
