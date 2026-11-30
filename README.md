@@ -17,6 +17,7 @@ What it does:
 - Mouse buttons (middle, back, forward) can be remapped the same way, or disabled
 - Windows: the left and right tilt of a mouse wheel (Logitech MX etc.) can be remapped too
 - Windows: separate Keyboard, Mouse and Controller tabs, and a dot beside each row lights up when that key or button is pressed
+- Custom key combo: click the box and press the keys, they are recorded for you. Backspace can be remapped as a key and used as an action
 - Closing the window hides it to the system tray and the remaps keep running. Click the tray icon to reopen it, right-click for Quit. Launching the app again just brings the window back
 - **Update** button: on Windows it downloads the newest release and restarts itself; on Linux it pulls the latest version from GitHub (git clone installs)
 - Actions: play/pause, next, previous, stop, mute speakers, volume up/down, mute mic, mic volume up/down, copy, paste, undo, browser back/forward, middle click, double click, sleep and hibernate (Windows only), clipboard history (Win+V on Windows, GPaste on Linux), open any application you pick (Windows), disable button

@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.5"
+VERSION = "1.8.6"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -54,7 +54,7 @@ NONE = "None (leave as is)"
 VK = {
     "Play / Pause": 0xB3, "Next track": 0xB0, "Previous track": 0xB1, "Stop": 0xB2,
     "Mute / unmute speakers": 0xAD, "Volume down": 0xAE, "Volume up": 0xAF,
-    "Browser back": 0xA6, "Browser forward": 0xA7,
+    "Browser back": 0xA6, "Browser forward": 0xA7, "Backspace": 0x08,
 }
 COMBO = {"Copy": (0x11, 0x43), "Paste": (0x11, 0x56), "Undo": (0x11, 0x5A),
          "Clipboard history": (0x5B, 0x56)}  # Ctrl+C / Ctrl+V / Ctrl+Z / Win+V
@@ -69,9 +69,9 @@ MODS = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, 
 NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "delete": 0x2E,
          "del": 0x2E, "backspace": 0x08, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D,
          "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28}
-HELP = ("Custom key combo: type keys joined with +, like ctrl+shift+t or alt+left.\n"
-        "Modifiers: ctrl, alt, shift, win.  Keys: a-z, 0-9, f1-f12, enter, esc, tab, space, delete,\n"
-        "backspace, home, end, pageup, pagedown, left, right, up, down.")
+HELP = ("Custom key combo: click the box, then press the keys you want (like Ctrl+Shift+T or Alt+Left).\n"
+        "It records modifiers (ctrl, alt, shift, win) plus a letter, number, F1-F12, enter, esc, tab, space,\n"
+        "delete, backspace, home, end, page up/down or an arrow key.")
 
 
 def parse_combo(text):
@@ -95,8 +95,20 @@ def parse_combo(text):
         raise ValueError("add a normal key, like ctrl+c")
     return sorted(codes, key=lambda c: c not in MODS.values())
 
+VK_NAME = {v: k for k, v in NAMED.items() if k not in ("return", "escape", "del")}  # key code -> name, for recording
+
+
+def record_name(keycode):
+    """Windows key code from a Tk key event -> name used in combos, or None for keys we can't use."""
+    if 0x41 <= keycode <= 0x5A or 0x30 <= keycode <= 0x39:
+        return chr(keycode).lower()
+    if 0x70 <= keycode <= 0x7B:
+        return f"f{keycode - 0x6F}"
+    return VK_NAME.get(keycode)
+
+
 KEYS = {f"F{i}": 0x6F + i for i in range(1, 13)}
-KEYS.update({"PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
+KEYS.update({"Backspace": 0x08, "PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
 MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2,  # X1 = back, X2 = forward
          "Wheel tilt left": "tilt-left", "Wheel tilt right": "tilt-right"}
 # Xbox / XInput controller buttons -> wButtons bit mask. Home (the Guide button) is only exposed by the
@@ -596,8 +608,28 @@ class ActionPicker(ttk.Frame):
         self.browse.pack_forget()  # only shown for "Open application..."
         self.combo.bind("<<ComboboxSelected>>", lambda e: (self._sync(), self.on_change()))
         self.entry.bind("<KeyRelease>", lambda e: self.on_change())
+        self.entry.bind("<KeyPress>", self._record)
+        self.entry.bind("<FocusIn>", lambda e: self.entry.select_range(0, "end") if self.combo.get() == CUSTOM else None)
         self._shown = None
         self.set(value)
+
+    def _record(self, e):
+        """In Custom key combo mode the box records the keys you press instead of taking typed text."""
+        if self.combo.get() != CUSTOM:
+            return None  # "Open application..." still takes a typed path
+        if e.keycode in (16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165):
+            return "break"  # a lone modifier: wait for the real key
+        name = record_name(e.keycode)
+        if name is None:
+            return "break"
+        mods = [m for m, bit in (("ctrl", 0x4), ("alt", 0x20000), ("shift", 0x1)) if e.state & bit]
+        if user32.GetAsyncKeyState(0x5B) & 0x8000 or user32.GetAsyncKeyState(0x5C) & 0x8000:
+            mods.append("win")
+        self.entry.delete(0, "end")
+        self.entry.insert(0, "+".join(mods + [name]))
+        self.entry.select_range(0, "end")
+        self.on_change()
+        return "break"
 
     def _sync(self):
         choice = self.combo.get()
