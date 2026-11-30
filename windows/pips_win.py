@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -1162,7 +1162,10 @@ class App(tk.Tk):
         self.connect_open.set(DEFAULTS["connect_open"])
         self.connect_app.delete(0, "end")
         self.connect_app.insert(0, DEFAULTS["connect_app"])
-        self.apply()
+        if self._save_job:  # a pending autosave would apply the defaults right away
+            self.after_cancel(self._save_job)
+            self._save_job = None
+        self.status.set("Defaults loaded. Click Apply to keep them.")
 
     def quit_app(self, ask=True):
         if ask and not self.confirm_unapplied():
