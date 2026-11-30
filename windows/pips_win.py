@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.6"
+VERSION = "1.8.7"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -592,6 +592,22 @@ def type_ahead(event):
     return "break"
 
 
+class Dot(tk.Canvas):
+    """Round indicator light; configure(fg=colour) recolours it. Fixed size so rows don't get taller."""
+
+    def __init__(self, parent):
+        super().__init__(parent, width=26, height=26, highlightthickness=0, bd=0)
+        self.oval = self.create_oval(2, 2, 24, 24, fill=DOT_OFF, outline="")
+
+    def configure(self, cnf=None, **kw):
+        if "fg" in kw:
+            self.itemconfigure(self.oval, fill=kw.pop("fg"))
+        return super().configure(cnf, **kw) if (cnf or kw) else None
+
+    def cget(self, key):
+        return self.itemcget(self.oval, "fill") if key == "fg" else super().cget(key)
+
+
 class ActionPicker(ttk.Frame):
     """Action dropdown plus a text box that is used when 'Custom key combo' is chosen."""
 
@@ -722,7 +738,7 @@ class App(tk.Tk):
         self._dot_jobs = {}
 
         def dot(parent, group, name, row):
-            lbl = tk.Label(parent, text="●", fg=DOT_OFF, font=("Segoe UI", 12))
+            lbl = Dot(parent)
             lbl.grid(row=row, column=2, padx=(0, 4))
             self.dots[group][name] = lbl
 
@@ -735,7 +751,7 @@ class App(tk.Tk):
             act = ActionPicker(frm, row["action"], self.changed)
             key.grid(row=i, column=0, pady=4, sticky="w")
             act.grid(row=i, column=1, pady=4, padx=12)
-            lbl = tk.Label(frm, text="●", fg=DOT_OFF, font=("Segoe UI", 12))
+            lbl = Dot(frm)
             lbl.grid(row=i, column=2, padx=(0, 4))
             self.key_dots.append(lbl)
             self.key_rows.append((key, act))
@@ -769,6 +785,10 @@ class App(tk.Tk):
             act.grid(row=i + 2, column=1, pady=3, padx=12)
             dot(pad, "pad", name, i + 2)
             self.pad_rows[name] = act
+        self.update_idletasks()
+        body.configure(width=max(p.winfo_reqwidth() for p in pages.values()) + 20,
+                       height=max(p.winfo_reqheight() for p in pages.values()) + 24)
+        body.grid_propagate(False)  # keep the window the same size on every tab
         self.show_tab("Keyboard")
         self.auto = tk.BooleanVar(value=cfg["autostart"])
         try:
@@ -795,7 +815,11 @@ class App(tk.Tk):
             self.iconify()
 
     def show_tab(self, title):
-        self.pages[title].tkraise()
+        for name, page in self.pages.items():
+            if name == title:
+                page.grid()
+            else:
+                page.grid_remove()  # tkraise alone leaves the other pages' widgets showing through
         for name, btn in self.tabs.items():
             on = name == title
             btn.configure(bg=TAB_ON if on else TAB_OFF, fg="white" if on else "#333")
@@ -813,7 +837,7 @@ class App(tk.Tk):
                     lbl.configure(fg=DOT_ON)
                     if lbl in self._dot_jobs:
                         self.after_cancel(self._dot_jobs[lbl])
-                    self._dot_jobs[lbl] = self.after(350, lambda l=lbl: l.configure(fg=DOT_OFF))
+                    self._dot_jobs[lbl] = self.after(150, lambda l=lbl: l.configure(fg=DOT_OFF))
         except queue.Empty:
             pass
         self.after(40, self.poll_flash)
