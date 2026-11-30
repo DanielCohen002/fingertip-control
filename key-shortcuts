@@ -213,7 +213,7 @@ def update():
     """Update by pulling the latest version from GitHub (works when installed from a git clone)."""
     here = os.path.dirname(os.path.realpath(__file__))
     if not os.path.isdir(os.path.join(here, ".git")):
-        return False, "Not a git clone. Get the latest from github.com/DanielCohen002/fingertip-control."
+        return False, "Not a git clone. Get the latest from github.com/DanielCohen002/pips."
     r = subprocess.run(["git", "-C", here, "pull", "--ff-only"], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         return False, "Update failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1]
