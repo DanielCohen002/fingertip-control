@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.8"
+VERSION = "1.9.0"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -117,18 +117,23 @@ PAD = {"Home (Xbox button)": 0x0400, "A": 0x1000, "B": 0x2000, "X": 0x4000, "Y":
        "Left bumper": 0x0100, "Right bumper": 0x0200, "View (Back)": 0x0020, "Menu (Start)": 0x0010,
        "Left stick click": 0x0040, "Right stick click": 0x0080,
        "D-pad up": 0x0001, "D-pad down": 0x0002, "D-pad left": 0x0004, "D-pad right": 0x0008}
-KEY_NAME = {v: k for k, v in KEYS.items()}
+KEY_SLOTS = 8  # keyboard slots; each takes a key from the dropdown or one recorded by pressing it
+
+
+def key_vk(name):
+    """Key name from the config ('F5', 'PageUp', or a recorded 'a' / 'f9' / 'home') -> virtual key code, or None."""
+    if name in KEYS:
+        return KEYS[name]
+    try:
+        return parse_combo(name)[0] if name and "+" not in name else None
+    except ValueError:
+        return None
 MOUSE_NAME = {v: k for k, v in MOUSE.items()}
 PAD_ACTIONS = [a for a in ACTIONS if a != DISABLE]  # a controller press can't be swallowed, only added to
 PAD_NAME = {v: k for k, v in PAD.items()}
 PLAYNITE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Playnite", "Playnite.FullscreenApp.exe")
 DEFAULTS = {
-    "keys": [
-        {"key": "F5", "action": "Play / Pause"},
-        {"key": "F6", "action": "Mute / unmute mic"},
-        {"key": "F7", "action": "Volume down"},
-        {"key": "F8", "action": "Volume up"},
-    ],
+    "keys": [{"key": "", "action": "None (leave as is)"} for _ in range(KEY_SLOTS)],
     "mouse": {name: NONE for name in MOUSE},
     "controller": {name: NONE for name in PAD},
     "connect_open": True,
@@ -143,10 +148,10 @@ def load():
         with open(CONFIG) as f:
             data = json.load(f)
         if isinstance(data, list) and len(data) == 4:  # config from the first version
-            cfg["keys"] = data
+            cfg["keys"][:len(data)] = data
         elif isinstance(data, dict):
-            if len(data.get("keys", [])) == 4:
-                cfg["keys"] = data["keys"]
+            if isinstance(data.get("keys"), list) and 0 < len(data["keys"]) <= KEY_SLOTS:  # older configs had 4 slots
+                cfg["keys"][:len(data["keys"])] = data["keys"]
             cfg["mouse"].update({k: v for k, v in data.get("mouse", {}).items() if k in MOUSE})
             cfg["controller"].update({k: v for k, v in data.get("controller", {}).items() if k in PAD})
             if isinstance(data.get("connect_open"), bool):
@@ -364,7 +369,7 @@ class InputThread(threading.Thread):
                 if wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                     if info.vkCode not in self.held:  # fire once, not on auto-repeat
                         self.held.add(info.vkCode)
-                        self.flashes.put(("key", KEY_NAME.get(info.vkCode)))
+                        self.flashes.put(("key", info.vkCode))
                         self.pending.append(action)
                         user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
                 else:
@@ -422,12 +427,13 @@ class InputThread(threading.Thread):
                     user32.UnregisterHotKey(None, hid)
                 active, failed, self.key_map = {}, [], {}
                 for i, row in enumerate(self.cfg["keys"]):
-                    if row["action"] == NONE:
+                    vk = key_vk(row["key"])
+                    if row["action"] == NONE or vk is None:
                         continue
-                    if user32.RegisterHotKey(None, i + 1, 0, KEYS[row["key"]]):
+                    if user32.RegisterHotKey(None, i + 1, 0, vk):
                         active[i + 1] = row["action"]
                     elif khook:  # Windows reserves F12 for debuggers, so hook the key instead
-                        self.key_map[KEYS[row["key"]]] = row["action"]
+                        self.key_map[vk] = row["action"]
                     else:
                         failed.append(row["key"])
                 self.mouse_map = {MOUSE[n]: a for n, a in self.cfg["mouse"].items() if a != NONE}
@@ -437,7 +443,7 @@ class InputThread(threading.Thread):
                     self.result = "Could not hook the mouse."
             elif msg.message in (WM_HOTKEY, WM_RUN):
                 if msg.message == WM_HOTKEY and 0 < msg.wParam <= len(self.cfg["keys"]):
-                    self.flashes.put(("key", self.cfg["keys"][msg.wParam - 1]["key"]))
+                    self.flashes.put(("key", key_vk(self.cfg["keys"][msg.wParam - 1]["key"])))
                 action = active.get(msg.wParam) if msg.message == WM_HOTKEY else (self.pending.pop(0) if self.pending else None)
                 try:
                     if action:
@@ -608,6 +614,58 @@ class Dot(tk.Canvas):
         return self.itemcget(self.oval, "fill") if key == "fg" else super().cget(key)
 
 
+class KeySlot(ttk.Combobox):
+    """Pick a key from the list, or choose 'Custom key...' and press the key you want. get() gives its name."""
+    NONE_TEXT, CUSTOM_TEXT, LISTEN_TEXT = "(blank)", "Custom key...", "Press a key..."
+
+    def __init__(self, parent, value, on_change):
+        super().__init__(parent, values=[self.NONE_TEXT] + list(KEYS) + [self.CUSTOM_TEXT], state="readonly", width=16)
+        self.on_change = on_change
+        self.value = ""
+        self.bind("<<ComboboxSelected>>", self._picked)
+        self.bind("<KeyPress>", self._record, add="+")
+        self.bind("<FocusOut>", lambda e: self._show())
+        self.set(value)
+
+    def _show(self):
+        if self.value in KEYS or not self.value:
+            super().set(self.value or self.NONE_TEXT)
+        else:
+            super().set("Key: " + self.value.title())
+
+    def _picked(self, e):
+        choice = super().get()
+        if choice == self.CUSTOM_TEXT:
+            self.listening = True
+            super().set(self.LISTEN_TEXT)
+            self.focus_set()
+            return
+        self.value = "" if choice == self.NONE_TEXT else choice
+        self.listening = False
+        self.on_change()
+
+    def _record(self, e):
+        if not getattr(self, "listening", False):
+            return None  # normal type-ahead in the dropdown
+        if e.keycode in (16, 17, 18, 91, 92):
+            return "break"
+        name = record_name(e.keycode)
+        if name:
+            self.value = name
+            self.listening = False
+            self._show()
+            self.on_change()
+        return "break"
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value if key_vk(value) else ""
+        self.listening = False
+        self._show()
+
+
 class ActionPicker(ttk.Frame):
     """Action dropdown plus a text box that is used when 'Custom key combo' is chosen."""
 
@@ -746,9 +804,7 @@ class App(tk.Tk):
         self.key_rows = []
         self.key_dots = []
         for i, row in enumerate(cfg["keys"]):
-            key = ttk.Combobox(frm, values=list(KEYS), state="readonly", width=16)
-            key.set(row["key"] if row["key"] in KEYS else "F5")
-            key.bind("<<ComboboxSelected>>", lambda e: self.changed())
+            key = KeySlot(frm, row["key"], self.changed)
             act = ActionPicker(frm, row["action"], self.changed)
             key.grid(row=i, column=0, pady=4, sticky="w")
             act.grid(row=i, column=1, pady=4, padx=12)
@@ -831,7 +887,7 @@ class App(tk.Tk):
             while True:
                 group, name = self.hk.flashes.get_nowait()
                 if group == "key":
-                    targets = [d for (k, _), d in zip(self.key_rows, self.key_dots) if k.get() == name]
+                    targets = [d for (k, _), d in zip(self.key_rows, self.key_dots) if key_vk(k.get()) == name]
                 else:
                     targets = [self.dots[group][name]] if name in self.dots[group] else []
                 for lbl in targets:
@@ -949,7 +1005,11 @@ class App(tk.Tk):
         if cfg["connect_open"] and cfg["connect_app"] and not os.path.exists(cfg["connect_app"]):
             self.status.set("Controller connect app: file not found.")
             return
-        keys = [r["key"] for r in cfg["keys"] if r["action"] != NONE]
+        for r in cfg["keys"]:
+            if r["action"] != NONE and not r["key"]:
+                self.status.set("Choose a key for each slot that has an action.")
+                return
+        keys = [key_vk(r["key"]) for r in cfg["keys"] if r["action"] != NONE]
         if len(keys) != len(set(keys)):
             self.status.set("Each key can only be used once.")
             return
