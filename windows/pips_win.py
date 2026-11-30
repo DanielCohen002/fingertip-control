@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.4"
+VERSION = "1.8.5"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -47,6 +47,8 @@ WM_MOUSEHWHEEL = 0x020E  # sideways scroll: the left / right tilt of a wheel
 LLMHF_INJECTED = 0x01
 KEYUP = 0x0002
 
+TAB_ON, TAB_OFF = "#2d6cdf", "#d9d9d9"
+DOT_OFF, DOT_ON = "#c8c8c8", "#16a34a"
 NONE = "None (leave as is)"
 # Media keys are sent as virtual key presses. Mic actions use the Core Audio API (pycaw).
 VK = {
@@ -103,7 +105,10 @@ PAD = {"Home (Xbox button)": 0x0400, "A": 0x1000, "B": 0x2000, "X": 0x4000, "Y":
        "Left bumper": 0x0100, "Right bumper": 0x0200, "View (Back)": 0x0020, "Menu (Start)": 0x0010,
        "Left stick click": 0x0040, "Right stick click": 0x0080,
        "D-pad up": 0x0001, "D-pad down": 0x0002, "D-pad left": 0x0004, "D-pad right": 0x0008}
+KEY_NAME = {v: k for k, v in KEYS.items()}
+MOUSE_NAME = {v: k for k, v in MOUSE.items()}
 PAD_ACTIONS = [a for a in ACTIONS if a != DISABLE]  # a controller press can't be swallowed, only added to
+PAD_NAME = {v: k for k, v in PAD.items()}
 PLAYNITE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Playnite", "Playnite.FullscreenApp.exe")
 DEFAULTS = {
     "keys": [
@@ -314,6 +319,7 @@ class PadThread(threading.Thread):
                 self.last[slot] = state.buttons
                 for mask, action in pad_map.items():
                     if down & mask:
+                        self.hk.flashes.put(("pad", PAD_NAME[mask]))
                         self.hk.pending.append(action)
                         user32.PostThreadMessageW(self.hk.tid, WM_RUN, 0, 0)
             first = False
@@ -334,6 +340,7 @@ class InputThread(threading.Thread):
         self.pad_map = {}  # button mask -> action
         self.key_map = {}  # vk -> action, for keys Windows won't let RegisterHotKey have (F12)
         self.held = set()
+        self.flashes = queue.Queue()  # (group, name) of every input that fired, for the window to flash
         self._proc = HOOKPROC(self._mouse_proc)  # keep a reference so it isn't garbage collected
         self._kproc = HOOKPROC(self._key_proc)
 
@@ -345,6 +352,7 @@ class InputThread(threading.Thread):
                 if wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                     if info.vkCode not in self.held:  # fire once, not on auto-repeat
                         self.held.add(info.vkCode)
+                        self.flashes.put(("key", KEY_NAME.get(info.vkCode)))
                         self.pending.append(action)
                         user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
                 else:
@@ -353,11 +361,13 @@ class InputThread(threading.Thread):
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _mouse_proc(self, code, wparam, lparam):
-        if code >= 0 and wparam == WM_MOUSEHWHEEL and (self.mouse_map.get("tilt-left") or self.mouse_map.get("tilt-right")):
+        if code >= 0 and wparam == WM_MOUSEHWHEEL:
             info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
             if not info.flags & LLMHF_INJECTED:
                 delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value  # > 0 = tilted right
-                action = self.mouse_map.get("tilt-right" if delta > 0 else "tilt-left")
+                which = "tilt-right" if delta > 0 else "tilt-left"
+                self.flashes.put(("mouse", MOUSE_NAME[which]))
+                action = self.mouse_map.get(which)
                 if action:
                     if action != DISABLE:
                         self.pending.append(action)
@@ -371,6 +381,8 @@ class InputThread(threading.Thread):
                 else:
                     button = (info.mouseData >> 16) & 0xFFFF
                 action = self.mouse_map.get(button)
+                if wparam in (WM_MBUTTONDOWN, WM_XBUTTONDOWN) and button in MOUSE_NAME:
+                    self.flashes.put(("mouse", MOUSE_NAME[button]))
                 if action:
                     if wparam in (WM_MBUTTONDOWN, WM_XBUTTONDOWN) and action != DISABLE:
                         self.pending.append(action)
@@ -412,6 +424,8 @@ class InputThread(threading.Thread):
                 if not hook and self.mouse_map:
                     self.result = "Could not hook the mouse."
             elif msg.message in (WM_HOTKEY, WM_RUN):
+                if msg.message == WM_HOTKEY and 0 < msg.wParam <= len(self.cfg["keys"]):
+                    self.flashes.put(("key", self.cfg["keys"][msg.wParam - 1]["key"]))
                 action = active.get(msg.wParam) if msg.message == WM_HOTKEY else (self.pending.pop(0) if self.pending else None)
                 try:
                     if action:
@@ -654,37 +668,61 @@ class App(tk.Tk):
         cfg = load()
         outer = ttk.Frame(self, padding=14)
         outer.grid()
-        nb = ttk.Notebook(outer)
-        nb.grid(row=0, column=0, sticky="w")
-        frm = ttk.Frame(nb, padding=(10, 10))
-        nb.add(frm, text="Keys and mouse")
-        pad = ttk.Frame(nb, padding=(10, 10))
-        nb.add(pad, text="Controller")
-        ttk.Label(frm, text="Keyboard", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        # Three big tab buttons on top; the pages are stacked in one cell and the chosen one is raised.
+        tabbar = tk.Frame(outer)
+        tabbar.grid(row=0, column=0, sticky="we")
+        body = ttk.Frame(outer, padding=(10, 12))
+        body.grid(row=1, column=0, sticky="w")
+        outer.columnconfigure(0, weight=1)
+        self.tabs = {}
+        pages = {}
+        for col, title in enumerate(("Keyboard", "Mouse", "Controller")):
+            btn = tk.Label(tabbar, text=title, font=("Segoe UI", 11, "bold"), padx=26, pady=9, cursor="hand2")
+            btn.grid(row=0, column=col, sticky="we", padx=(0, 2))
+            btn.bind("<Button-1>", lambda e, t=title: self.show_tab(t))
+            tabbar.columnconfigure(col, weight=1)
+            self.tabs[title] = btn
+            pages[title] = ttk.Frame(body)
+            pages[title].grid(row=0, column=0, sticky="nw")
+        self.pages = pages
+        frm, mse, pad = pages["Keyboard"], pages["Mouse"], pages["Controller"]
+        self.dots = {"key": {}, "mouse": {}, "pad": {}}  # per-row indicator that lights up when the input fires
+        self._dot_jobs = {}
+
+        def dot(parent, group, name, row):
+            lbl = tk.Label(parent, text="●", fg=DOT_OFF, font=("Segoe UI", 12))
+            lbl.grid(row=row, column=2, padx=(0, 4))
+            self.dots[group][name] = lbl
+
         self.key_rows = []
+        self.key_dots = []
         for i, row in enumerate(cfg["keys"]):
             key = ttk.Combobox(frm, values=list(KEYS), state="readonly", width=16)
             key.set(row["key"] if row["key"] in KEYS else "F5")
             key.bind("<<ComboboxSelected>>", lambda e: self.changed())
             act = ActionPicker(frm, row["action"], self.changed)
-            key.grid(row=i + 1, column=0, pady=4, sticky="w")
-            act.grid(row=i + 1, column=1, pady=4, padx=12)
+            key.grid(row=i, column=0, pady=4, sticky="w")
+            act.grid(row=i, column=1, pady=4, padx=12)
+            lbl = tk.Label(frm, text="●", fg=DOT_OFF, font=("Segoe UI", 12))
+            lbl.grid(row=i, column=2, padx=(0, 4))
+            self.key_dots.append(lbl)
             self.key_rows.append((key, act))
-        ttk.Label(frm, text="Mouse buttons", font=("Segoe UI", 9, "bold")).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=len(cfg["keys"]), column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.mouse_rows = {}
         for i, name in enumerate(MOUSE):
-            ttk.Label(frm, text=name).grid(row=7 + i, column=0, sticky="w")
-            act = ActionPicker(frm, cfg["mouse"][name], self.changed)
-            act.grid(row=7 + i, column=1, pady=4, padx=12)
+            ttk.Label(mse, text=name).grid(row=i, column=0, sticky="w")
+            act = ActionPicker(mse, cfg["mouse"][name], self.changed)
+            act.grid(row=i, column=1, pady=4, padx=12)
+            dot(mse, "mouse", name, i)
             self.mouse_rows[name] = act
-        ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(mse, text=HELP, foreground="#555", justify="left").grid(row=len(MOUSE), column=0, columnspan=3, sticky="w", pady=(8, 0))
         note = ("Xbox / XInput controller. A button still does what it normally does in games and Windows; this adds an\n"
                 "action on top. To stop Game Bar opening on Home, turn off Settings > Gaming > Xbox Game Bar >\n"
                 "\"Open Xbox Game Bar using this button on a controller\".")
-        ttk.Label(pad, text=note, foreground="#555", justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(pad, text=note, foreground="#555", justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
         self.connect_open = tk.BooleanVar(value=cfg["connect_open"])
         conn = ttk.Frame(pad)
-        conn.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        conn.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 8))
         ttk.Checkbutton(conn, text="Open an app when a controller connects:", variable=self.connect_open,
                         command=self.changed).pack(side="left")
         self.connect_app = ttk.Entry(conn, width=34)
@@ -697,29 +735,56 @@ class App(tk.Tk):
             ttk.Label(pad, text=name, font=("Segoe UI", 9, "bold" if i == 0 else "normal")).grid(row=i + 2, column=0, sticky="w")
             act = ActionPicker(pad, cfg["controller"][name], self.changed, PAD_ACTIONS)
             act.grid(row=i + 2, column=1, pady=3, padx=12)
+            dot(pad, "pad", name, i + 2)
             self.pad_rows[name] = act
+        self.show_tab("Keyboard")
         self.auto = tk.BooleanVar(value=cfg["autostart"])
         try:
             set_autostart(self.auto.get())  # keep the Run entry in sync with the saved choice and the exe's location
         except OSError:
             pass
-        ttk.Checkbutton(outer, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(outer, text="Start with Windows", variable=self.auto, command=self.toggle_autostart).grid(row=2, column=0, sticky="w", pady=(8, 0))
         bar = ttk.Frame(outer)
-        bar.grid(row=2, column=0, pady=(10, 0), sticky="w")
+        bar.grid(row=3, column=0, pady=(10, 0), sticky="w")
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Reset to defaults", command=self.reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Update", command=self.update).pack(side="left", padx=(0, 8))
         ttk.Button(bar, text="Quit", command=self.quit_app).pack(side="left")
         self.status = tk.StringVar()
-        ttk.Label(outer, textvariable=self.status).grid(row=3, column=0, sticky="w", pady=(6, 0))
-        ttk.Label(outer, text=f"Version {VERSION}", foreground="#777").grid(row=4, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(outer, textvariable=self.status).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(outer, text=f"Version {VERSION}", foreground="#777").grid(row=5, column=0, sticky="w", pady=(6, 0))
         self.protocol("WM_DELETE_WINDOW", self.hide)  # hide to the tray; remaps keep working
         self.tray_events = queue.Queue()
         self.start_tray(base)
         self.after(150, self.poll_tray)
+        self.after(40, self.poll_flash)
         self.apply()
         if not self.tray:  # no tray icon to restore from, so minimize to the taskbar instead
             self.iconify()
+
+    def show_tab(self, title):
+        self.pages[title].tkraise()
+        for name, btn in self.tabs.items():
+            on = name == title
+            btn.configure(bg=TAB_ON if on else TAB_OFF, fg="white" if on else "#333")
+
+    def poll_flash(self):
+        """Light up the row of every key / mouse button / pad button that just fired."""
+        try:
+            while True:
+                group, name = self.hk.flashes.get_nowait()
+                if group == "key":
+                    targets = [d for (k, _), d in zip(self.key_rows, self.key_dots) if k.get() == name]
+                else:
+                    targets = [self.dots[group][name]] if name in self.dots[group] else []
+                for lbl in targets:
+                    lbl.configure(fg=DOT_ON)
+                    if lbl in self._dot_jobs:
+                        self.after_cancel(self._dot_jobs[lbl])
+                    self._dot_jobs[lbl] = self.after(350, lambda l=lbl: l.configure(fg=DOT_OFF))
+        except queue.Empty:
+            pass
+        self.after(40, self.poll_flash)
 
     def start_tray(self, base):
         try:
