@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -43,6 +43,7 @@ WH_MOUSE_LL, WH_KEYBOARD_LL = 14, 13
 WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
 LLKHF_INJECTED = 0x10
 WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP = 0x0207, 0x0208, 0x020B, 0x020C
+WM_MOUSEHWHEEL = 0x020E  # sideways scroll: the left / right tilt of a wheel
 LLMHF_INJECTED = 0x01
 KEYUP = 0x0002
 
@@ -94,7 +95,8 @@ def parse_combo(text):
 
 KEYS = {f"F{i}": 0x6F + i for i in range(1, 13)}
 KEYS.update({"PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
-MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2}  # X1 = back, X2 = forward
+MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2,  # X1 = back, X2 = forward
+         "Wheel tilt left": "tilt-left", "Wheel tilt right": "tilt-right"}
 # Xbox / XInput controller buttons -> wButtons bit mask. Home (the Guide button) is only exposed by the
 # undocumented XInputGetStateEx (ordinal 100), so that is what the poller below calls.
 PAD = {"Home (Xbox button)": 0x0400, "A": 0x1000, "B": 0x2000, "X": 0x4000, "Y": 0x8000,
@@ -351,7 +353,17 @@ class InputThread(threading.Thread):
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _mouse_proc(self, code, wparam, lparam):
-        if code >= 0 and wparam in (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP):
+        if code >= 0 and wparam == WM_MOUSEHWHEEL and (self.mouse_map.get("tilt-left") or self.mouse_map.get("tilt-right")):
+            info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+            if not info.flags & LLMHF_INJECTED:
+                delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value  # > 0 = tilted right
+                action = self.mouse_map.get("tilt-right" if delta > 0 else "tilt-left")
+                if action:
+                    if action != DISABLE:
+                        self.pending.append(action)
+                        user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
+                    return 1  # swallow the sideways scroll
+        elif code >= 0 and wparam in (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP):
             info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
             if not info.flags & LLMHF_INJECTED:  # ignore clicks we send ourselves
                 if wparam in (WM_MBUTTONDOWN, WM_MBUTTONUP):
@@ -665,7 +677,7 @@ class App(tk.Tk):
             act = ActionPicker(frm, cfg["mouse"][name], self.changed)
             act.grid(row=7 + i, column=1, pady=4, padx=12)
             self.mouse_rows[name] = act
-        ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(frm, text=HELP, foreground="#555", justify="left").grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
         note = ("Xbox / XInput controller. A button still does what it normally does in games and Windows; this adds an\n"
                 "action on top. To stop Game Bar opening on Home, turn off Settings > Gaming > Xbox Game Bar >\n"
                 "\"Open Xbox Game Bar using this button on a controller\".")
