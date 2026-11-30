@@ -7,17 +7,17 @@
 <rect x="76.8" y="76.8" width="358.4" height="358.4" rx="53.8" fill="#2c3046" filter="url(#ks)"/>
 <rect x="98.3" y="89.7" width="315.4" height="298.2" rx="43" fill="#3c425e"/>
 <g filter="url(#ps)">
-<circle cx="256" cy="136.4" r="38.4" fill="#f7c843"/>
-<circle cx="358.4" cy="238.8" r="38.4" fill="#f05460"/>
-<circle cx="256" cy="341.2" r="38.4" fill="#4cc978"/>
-<circle cx="153.6" cy="238.8" r="38.4" fill="#4285f4"/>
+<circle cx="171.5" cy="154.3" r="38.4" fill="#f7c843"/>
+<circle cx="340.5" cy="154.3" r="38.4" fill="#f05460"/>
+<circle cx="171.5" cy="323.3" r="38.4" fill="#4285f4"/>
+<circle cx="340.5" cy="323.3" r="38.4" fill="#4cc978"/>
 <circle cx="256" cy="238.8" r="38.4" fill="#0e0f14"/>
 </g>
 <g fill="#fff">
-<circle cx="247.5" cy="125.6" r="19.2" fill-opacity=".24"/>
-<circle cx="349.9" cy="228" r="19.2" fill-opacity=".24"/>
-<circle cx="247.5" cy="330.4" r="19.2" fill-opacity=".24"/>
-<circle cx="145.1" cy="228" r="19.2" fill-opacity=".24"/>
-<circle cx="247.5" cy="228" r="19.2" fill-opacity=".15"/>
+<circle cx="163.0" cy="143.5" r="19.2" fill-opacity="0.24"/>
+<circle cx="332.0" cy="143.5" r="19.2" fill-opacity="0.24"/>
+<circle cx="163.0" cy="312.5" r="19.2" fill-opacity="0.24"/>
+<circle cx="332.0" cy="312.5" r="19.2" fill-opacity="0.24"/>
+<circle cx="247.5" cy="228.0" r="19.2" fill-opacity="0.15"/>
 </g>
 </svg>
