@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.10.3"
+VERSION = "1.10.4"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -656,7 +656,9 @@ class KeySlot(ttk.Combobox):
         self.value = ""
         self.bind("<<ComboboxSelected>>", self._picked)
         self.bind("<KeyPress>", self._record, add="+")
-        self.bind("<FocusOut>", lambda e: self._show())
+        self.bind("<FocusOut>", lambda e: None if self.listening else self._show())
+        self.listening = False
+        self.bind_all("<KeyPress>", self._record_any, add="+")  # record even if the popup left focus elsewhere
         self.set(value)
 
     def _show(self):
@@ -670,14 +672,19 @@ class KeySlot(ttk.Combobox):
         if choice == self.CUSTOM_TEXT:
             self.listening = True
             super().set(self.LISTEN_TEXT)
-            self.focus_set()
+            self.after(60, self.focus_force)  # the dropdown popup grabs focus as it closes; take it back
             return
         self.value = "" if choice == self.NONE_TEXT else choice
         self.listening = False
         self.on_change()
 
+    def _record_any(self, e):
+        if not self.listening:
+            return None
+        return self._record(e)
+
     def _record(self, e):
-        if not getattr(self, "listening", False):
+        if not self.listening:
             return None  # normal type-ahead in the dropdown
         if e.keycode in (16, 17, 18, 91, 92):
             return "break"
