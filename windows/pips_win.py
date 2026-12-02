@@ -97,7 +97,7 @@ NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09
          "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "numlock": 0x90}
 NAMED.update({f"num{i}": 0x60 + i for i in range(10)})  # numpad digits (NumLock on)
 NAMED.update({"nummul": 0x6A, "numadd": 0x6B, "numsub": 0x6D, "numdot": 0x6E, "numdiv": 0x6F})  # numpad * + - . /
-HELP = ("Custom key combo: click the box, then press the keys you want (like Ctrl+Shift+T or Alt+Left).\n"
+HELP = ("Custom key combo: click the box, then press the keys you want, one or several together (like Ctrl+Shift+T, Alt+Left or F5+F6).\n"
         "It records modifiers (ctrl, alt, shift, win) plus a letter, number, F1-F24, numpad keys (num0-num9, numadd...), enter, esc, tab, space,\n"
         "delete, backspace, home, end, page up/down or an arrow key.")
 
@@ -714,8 +714,9 @@ class ActionPicker(ttk.Frame):
         self.browse.pack(side="left", padx=(6, 0))
         self.browse.pack_forget()  # only shown for "Open application..."
         self.combo.bind("<<ComboboxSelected>>", lambda e: (self._sync(), self.on_change()))
-        self.entry.bind("<KeyRelease>", lambda e: self.on_change())
         self.entry.bind("<KeyPress>", self._record)
+        self.entry.bind("<KeyRelease>", lambda e: (self.held.discard(e.keycode), self.on_change()))
+        self.held, self.chord = set(), []
         self.entry.bind("<FocusIn>", lambda e: self.entry.select_range(0, "end") if self.combo.get() == CUSTOM else None)
         self._shown = None
         self.set(value)
@@ -732,8 +733,13 @@ class ActionPicker(ttk.Frame):
         mods = [m for m, bit in (("ctrl", 0x4), ("alt", 0x20000), ("shift", 0x1)) if e.state & bit]
         if user32.GetAsyncKeyState(0x5B) & 0x8000 or user32.GetAsyncKeyState(0x5C) & 0x8000:
             mods.append("win")
+        if not self.held:  # a fresh press starts a new combo; keys pressed while others are held join it
+            self.chord = []
+        if name not in self.chord:
+            self.chord.append(name)
+        self.held.add(e.keycode)
         self.entry.delete(0, "end")
-        self.entry.insert(0, "+".join(mods + [name]))
+        self.entry.insert(0, "+".join(mods + self.chord))
         self.entry.select_range(0, "end")
         self.on_change()
         return "break"
