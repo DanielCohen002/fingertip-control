@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.10.4"
+VERSION = "1.10.5"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -157,6 +157,20 @@ def key_vk(name):
         return parse_combo(name)[0] if name and "+" not in name else None
     except ValueError:
         return None
+NORM = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12, 0x5C: 0x5B}  # left/right -> generic modifier
+MODSET = {0x10, 0x11, 0x12, 0x5B}
+
+
+def key_id(name):
+    """What identifies a trigger: a key code for a single key, or a frozenset of key codes for a combo. None if unusable."""
+    if name and "+" in name:
+        try:
+            return frozenset(parse_combo(name))
+        except ValueError:
+            return None
+    return key_vk(name)
+
+
 MOUSE_NAME = {v: k for k, v in MOUSE.items()}
 PAD_ACTIONS = [a for a in ACTIONS if a != DISABLE]  # a controller press can't be swallowed, only added to
 PAD_NAME = {v: k for k, v in PAD.items()}
@@ -389,24 +403,37 @@ class InputThread(threading.Thread):
         self.pad_map = {}  # button mask -> action
         self.key_map = {}  # vk -> action, for keys Windows won't let RegisterHotKey have (F12)
         self.held = set()
+        self.down = set()  # keys currently held, for trigger combos
+        self.combo_map = {}  # frozenset of key codes -> action
         self.flashes = queue.Queue()  # (group, name) of every input that fired, for the window to flash
         self._proc = HOOKPROC(self._mouse_proc)  # keep a reference so it isn't garbage collected
         self._kproc = HOOKPROC(self._key_proc)
 
     def _key_proc(self, code, wparam, lparam):
-        if code >= 0 and self.key_map and wparam in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP):
+        if code >= 0 and (self.key_map or self.combo_map) and wparam in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP):
             info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            action = self.key_map.get(info.vkCode)
-            if action and not info.flags & LLKHF_INJECTED:
+            vk = info.vkCode
+            if not info.flags & LLKHF_INJECTED:
                 if wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                    if info.vkCode not in self.held:  # fire once, not on auto-repeat
-                        self.held.add(info.vkCode)
-                        self.flashes.put(("key", info.vkCode))
-                        self.pending.append(action)
-                        user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
+                    action, ident = self.key_map.get(vk), vk
+                    if self.combo_map:
+                        self.down = {k for k in self.down if user32.GetAsyncKeyState(k) & 0x8000}  # drop stuck keys
+                        self.down.add(vk)
+                        if action is None and NORM.get(vk, vk) not in MODSET:
+                            ident = frozenset(NORM.get(k, k) for k in self.down)
+                            action = self.combo_map.get(ident)
+                    if action:
+                        if vk not in self.held:  # fire once, not on auto-repeat
+                            self.held.add(vk)
+                            self.flashes.put(("key", ident))
+                            self.pending.append(action)
+                            user32.PostThreadMessageW(self.tid, WM_RUN, 0, 0)
+                        return 1  # swallow the key so the foreground app (e.g. browser dev tools) never sees it
                 else:
-                    self.held.discard(info.vkCode)
-                return 1  # swallow the key so the foreground app (e.g. browser dev tools) never sees it
+                    self.down.discard(vk)
+                    if vk in self.held:
+                        self.held.discard(vk)
+                        return 1
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _mouse_proc(self, code, wparam, lparam):
@@ -457,10 +484,17 @@ class InputThread(threading.Thread):
             if msg.message == WM_APP:
                 for hid in active:
                     user32.UnregisterHotKey(None, hid)
-                active, failed, self.key_map = {}, [], {}
+                active, failed, self.key_map, self.combo_map = {}, [], {}, {}
                 for i, row in enumerate(self.cfg["keys"]):
                     vk = key_vk(row["key"])
-                    if row["action"] == NONE or vk is None:
+                    ident = key_id(row["key"])
+                    if row["action"] == NONE or ident is None:
+                        continue
+                    if isinstance(ident, frozenset):
+                        if khook:
+                            self.combo_map[ident] = row["action"]
+                        else:
+                            failed.append(row["key"])
                         continue
                     if user32.RegisterHotKey(None, i + 1, 0, vk):
                         active[i + 1] = row["action"]
@@ -475,7 +509,7 @@ class InputThread(threading.Thread):
                     self.result = "Could not hook the mouse."
             elif msg.message in (WM_HOTKEY, WM_RUN):
                 if msg.message == WM_HOTKEY and 0 < msg.wParam <= len(self.cfg["keys"]):
-                    self.flashes.put(("key", key_vk(self.cfg["keys"][msg.wParam - 1]["key"])))
+                    self.flashes.put(("key", key_id(self.cfg["keys"][msg.wParam - 1]["key"])))
                 action = active.get(msg.wParam) if msg.message == WM_HOTKEY else (self.pending.pop(0) if self.pending else None)
                 try:
                     if action:
@@ -646,63 +680,73 @@ class Dot(tk.Canvas):
         return self.itemcget(self.oval, "fill") if key == "fg" else super().cget(key)
 
 
-class KeySlot(ttk.Combobox):
-    """Pick a key from the list, or choose 'Custom key...' and press the key you want. get() gives its name."""
-    NONE_TEXT, CUSTOM_TEXT, LISTEN_TEXT = "(blank)", "Custom key...", "Press a key..."
+def record_combo(owner, e):
+    """Entry KeyPress handler: records the keys held together (plus ctrl/alt/shift/win) into the entry. Returns 'break'."""
+    if e.keycode in (16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165):
+        return "break"  # a lone modifier: wait for the real key
+    name = record_name(e.keycode)
+    if name is None:
+        return "break"
+    mods = [m for m, bit in (("ctrl", 0x4), ("alt", 0x20000), ("shift", 0x1)) if e.state & bit]
+    if user32.GetAsyncKeyState(0x5B) & 0x8000 or user32.GetAsyncKeyState(0x5C) & 0x8000:
+        mods.append("win")
+    if not owner.held:  # a fresh press starts a new combo; keys pressed while others are held join it
+        owner.chord = []
+    if name not in owner.chord:
+        owner.chord.append(name)
+    owner.held.add(e.keycode)
+    owner.entry.delete(0, "end")
+    owner.entry.insert(0, "+".join(mods + owner.chord))
+    owner.entry.select_range(0, "end")
+    owner.on_change()
+    return "break"
+
+
+class KeySlot(ttk.Frame):
+    """Trigger: a key from the dropdown, or 'Custom key combo' and press the keys (one or several together)."""
+    BLANK = "(blank)"
 
     def __init__(self, parent, value, on_change):
-        super().__init__(parent, values=[self.NONE_TEXT] + list(KEYS) + [self.CUSTOM_TEXT], state="readonly", width=16)
+        super().__init__(parent)
         self.on_change = on_change
-        self.value = ""
-        self.bind("<<ComboboxSelected>>", self._picked)
-        self.bind("<KeyPress>", self._record, add="+")
-        self.bind("<FocusOut>", lambda e: None if self.listening else self._show())
-        self.listening = False
-        self.bind_all("<KeyPress>", self._record_any, add="+")  # record even if the popup left focus elsewhere
+        self.held, self.chord = set(), []
+        self.combo = ttk.Combobox(self, values=[self.BLANK] + list(KEYS) + [CUSTOM], state="readonly", width=16)
+        self.entry = ttk.Entry(self, width=16)
+        self.combo.pack(side="left")
+        self.entry.pack(side="left", padx=(6, 0))
+        self.combo.bind("<<ComboboxSelected>>", self._picked)
+        self.entry.bind("<KeyPress>", lambda e: record_combo(self, e))
+        self.entry.bind("<KeyRelease>", lambda e: self.held.discard(e.keycode))
+        self.entry.bind("<FocusIn>", lambda e: self.entry.select_range(0, "end"))
         self.set(value)
 
-    def _show(self):
-        if self.value in KEYS or not self.value:
-            super().set(self.value or self.NONE_TEXT)
-        else:
-            super().set("Key: " + self.value.title())
-
     def _picked(self, e):
-        choice = super().get()
-        if choice == self.CUSTOM_TEXT:
-            self.listening = True
-            super().set(self.LISTEN_TEXT)
-            self.after(60, self.focus_force)  # the dropdown popup grabs focus as it closes; take it back
-            return
-        self.value = "" if choice == self.NONE_TEXT else choice
-        self.listening = False
+        custom = self.combo.get() == CUSTOM
+        self.entry.configure(state="normal")
+        self.entry.delete(0, "end")
+        self.entry.configure(state="normal" if custom else "disabled")
+        if custom:
+            self.entry.focus_set()
         self.on_change()
 
-    def _record_any(self, e):
-        if not self.listening:
-            return None
-        return self._record(e)
-
-    def _record(self, e):
-        if not self.listening:
-            return None  # normal type-ahead in the dropdown
-        if e.keycode in (16, 17, 18, 91, 92):
-            return "break"
-        name = record_name(e.keycode)
-        if name:
-            self.value = name
-            self.listening = False
-            self._show()
-            self.on_change()
-        return "break"
-
     def get(self):
-        return self.value
+        choice = self.combo.get()
+        if choice == CUSTOM:
+            return self.entry.get().strip()
+        return "" if choice == self.BLANK else choice
 
     def set(self, value):
-        self.value = value if key_vk(value) else ""
-        self.listening = False
-        self._show()
+        self.entry.configure(state="normal")
+        self.entry.delete(0, "end")
+        if not value:
+            self.combo.set(self.BLANK)
+        elif value in KEYS:
+            self.combo.set(value)
+        else:
+            self.combo.set(CUSTOM)
+            self.entry.insert(0, value)
+        if self.combo.get() != CUSTOM:
+            self.entry.configure(state="disabled")
 
 
 class ActionPicker(ttk.Frame):
@@ -731,24 +775,7 @@ class ActionPicker(ttk.Frame):
         """In Custom key combo mode the box records the keys you press instead of taking typed text."""
         if self.combo.get() != CUSTOM:
             return None  # "Open application..." still takes a typed path
-        if e.keycode in (16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165):
-            return "break"  # a lone modifier: wait for the real key
-        name = record_name(e.keycode)
-        if name is None:
-            return "break"
-        mods = [m for m, bit in (("ctrl", 0x4), ("alt", 0x20000), ("shift", 0x1)) if e.state & bit]
-        if user32.GetAsyncKeyState(0x5B) & 0x8000 or user32.GetAsyncKeyState(0x5C) & 0x8000:
-            mods.append("win")
-        if not self.held:  # a fresh press starts a new combo; keys pressed while others are held join it
-            self.chord = []
-        if name not in self.chord:
-            self.chord.append(name)
-        self.held.add(e.keycode)
-        self.entry.delete(0, "end")
-        self.entry.insert(0, "+".join(mods + self.chord))
-        self.entry.select_range(0, "end")
-        self.on_change()
-        return "break"
+        return record_combo(self, e)
 
     def _sync(self):
         choice = self.combo.get()
@@ -1005,7 +1032,7 @@ class App(tk.Tk):
             while True:
                 group, name = self.hk.flashes.get_nowait()
                 if group == "key":
-                    targets = [(d, a.get()) for (k, a), d in zip(self.key_rows, self.key_dots) if key_vk(k.get()) == name]
+                    targets = [(d, a.get()) for (k, a), d in zip(self.key_rows, self.key_dots) if key_id(k.get()) == name]
                 else:
                     rows = self.mouse_rows if group == "mouse" else self.pad_rows
                     targets = [(self.dots[group][name], rows[name].get())] if name in self.dots[group] else []
@@ -1129,7 +1156,10 @@ class App(tk.Tk):
             if r["action"] != NONE and not r["key"]:
                 self.status.set("Choose a key for each slot that has an action.")
                 return
-        keys = [key_vk(r["key"]) for r in cfg["keys"] if r["action"] != NONE]
+        keys = [key_id(r["key"]) for r in cfg["keys"] if r["action"] != NONE]
+        if None in keys:
+            self.status.set("A trigger key isn't recognised. Use the dropdown or press the keys in the box.")
+            return
         if len(keys) != len(set(keys)):
             self.status.set("Each key can only be used once.")
             return
