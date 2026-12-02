@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.10.2"
+VERSION = "1.10.3"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -135,10 +135,9 @@ def record_name(keycode):
     return VK_NAME.get(keycode)
 
 
-KEYS = {f"F{i}": 0x6F + i for i in range(1, 25)}
-KEYS.update({f"Num{i}": 0x60 + i for i in range(10)})
-KEYS.update({"NumMul": 0x6A, "NumAdd": 0x6B, "NumSub": 0x6D, "NumDot": 0x6E, "NumDiv": 0x6F})
-KEYS.update({"Backspace": 0x08, "PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
+KEYS = {f"F{i}": 0x6F + i for i in range(1, 13)}  # the dropdown: F1-F12 plus these; any other key is recorded via "Custom key..."
+KEYS.update({"PageUp": 0x21, "PageDown": 0x22, "Home": 0x24})
+LEGACY_KEYS = {"Backspace": 0x08, "LeftAlt": 0xA4, "RightAlt": 0xA5}  # no longer listed, but old configs may use them
 MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2,  # X1 = back, X2 = forward
          "Wheel tilt left": "tilt-left", "Wheel tilt right": "tilt-right"}
 # Xbox / XInput controller buttons -> wButtons bit mask. Home (the Guide button) is only exposed by the
@@ -152,8 +151,8 @@ KEY_SLOTS = 8  # keyboard slots; each takes a key from the dropdown or one recor
 
 def key_vk(name):
     """Key name from the config ('F5', 'PageUp', or a recorded 'a' / 'f9' / 'home') -> virtual key code, or None."""
-    if name in KEYS:
-        return KEYS[name]
+    if name in KEYS or name in LEGACY_KEYS:
+        return KEYS.get(name) or LEGACY_KEYS[name]
     try:
         return parse_combo(name)[0] if name and "+" not in name else None
     except ValueError:
