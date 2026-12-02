@@ -33,7 +33,7 @@ user32.CallNextHookEx.restype = LRESULT
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 APP = "Pips"
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 REPO = "DanielCohen002/pips"
 APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 CONFIG = os.path.join(APPDATA, APP, "config.json")
@@ -94,9 +94,11 @@ ACTIONS = [NONE] + list(VK) + MIC + list(COMBO) + CLICKS + POWER + [CUSTOM, OPEN
 MODS = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "windows": 0x5B, "super": 0x5B}
 NAMED = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "space": 0x20, "delete": 0x2E,
          "del": 0x2E, "backspace": 0x08, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D,
-         "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28}
+         "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "numlock": 0x90}
+NAMED.update({f"num{i}": 0x60 + i for i in range(10)})  # numpad digits (NumLock on)
+NAMED.update({"nummul": 0x6A, "numadd": 0x6B, "numsub": 0x6D, "numdot": 0x6E, "numdiv": 0x6F})  # numpad * + - . /
 HELP = ("Custom key combo: click the box, then press the keys you want (like Ctrl+Shift+T or Alt+Left).\n"
-        "It records modifiers (ctrl, alt, shift, win) plus a letter, number, F1-F12, enter, esc, tab, space,\n"
+        "It records modifiers (ctrl, alt, shift, win) plus a letter, number, F1-F24, numpad keys (num0-num9, numadd...), enter, esc, tab, space,\n"
         "delete, backspace, home, end, page up/down or an arrow key.")
 
 
@@ -111,7 +113,7 @@ def parse_combo(text):
             codes.append(MODS[p])
         elif p in NAMED:
             codes.append(NAMED[p])
-        elif len(p) in (2, 3) and p[0] == "f" and p[1:].isdigit() and 1 <= int(p[1:]) <= 12:
+        elif len(p) in (2, 3) and p[0] == "f" and p[1:].isdigit() and 1 <= int(p[1:]) <= 24:
             codes.append(0x6F + int(p[1:]))
         elif len(p) == 1 and p.isalnum() and p.isascii():
             codes.append(ord(p.upper()))
@@ -128,12 +130,14 @@ def record_name(keycode):
     """Windows key code from a Tk key event -> name used in combos, or None for keys we can't use."""
     if 0x41 <= keycode <= 0x5A or 0x30 <= keycode <= 0x39:
         return chr(keycode).lower()
-    if 0x70 <= keycode <= 0x7B:
+    if 0x70 <= keycode <= 0x87:
         return f"f{keycode - 0x6F}"
     return VK_NAME.get(keycode)
 
 
-KEYS = {f"F{i}": 0x6F + i for i in range(1, 13)}
+KEYS = {f"F{i}": 0x6F + i for i in range(1, 25)}
+KEYS.update({f"Num{i}": 0x60 + i for i in range(10)})
+KEYS.update({"NumMul": 0x6A, "NumAdd": 0x6B, "NumSub": 0x6D, "NumDot": 0x6E, "NumDiv": 0x6F})
 KEYS.update({"Backspace": 0x08, "PageUp": 0x21, "PageDown": 0x22, "LeftAlt": 0xA4, "RightAlt": 0xA5})
 MOUSE = {"Middle button": "middle", "Back button": 1, "Forward button": 2,  # X1 = back, X2 = forward
          "Wheel tilt left": "tilt-left", "Wheel tilt right": "tilt-right"}

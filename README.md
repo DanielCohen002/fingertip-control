@@ -13,7 +13,7 @@ On Linux Mint (Cinnamon), run it from source (see Requirements and Run below).
 What it does:
 
 - Defaults: F5 Play/Pause, F6 Mute mic, F7 Volume down, F8 Volume up
-- Eight keyboard slots, all blank at first. Each takes any of F1-F12, Backspace, PageUp, PageDown, LeftAlt or RightAlt from the dropdown, or "Custom key..." to press any key, plus an action from a dropdown
+- Eight keyboard slots, all blank at first. Each takes any of F1-F24, the numpad keys (Num0-9, NumAdd...), Backspace, PageUp, PageDown, LeftAlt or RightAlt from the dropdown, or "Custom key..." to press any key, plus an action from a dropdown
 - Mouse buttons (middle, back, forward) can be remapped the same way, or disabled
 - Windows: the left and right tilt of a mouse wheel (Logitech MX etc.) can be remapped too
 - Windows: separate Keyboard, Mouse and Controller tabs, and a dot beside each row lights up when that key or button is pressed
